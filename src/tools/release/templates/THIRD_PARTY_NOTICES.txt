@@ -1,0 +1,122 @@
+Final Fight 3 Arcade Edition: third-party notices
+=================================================
+
+@3P{@
+A pack holds FF3AE's own files (by AMMO, GPL-2.0-or-later: see LICENSE.txt), Capcom's material in
+the game's ROM files, and, in some packs, other people's software: emulators, a MiSTer core and
+libraries. This file lists each part that is not AMMO's, its licence, and where its source code
+is. THIRD-PARTY.txt, when the pack has one, gives the exact version, commit and checksum of each
+third-party part in it; a pack without THIRD-PARTY.txt holds no third-party software.
+@}3P@
+@NO3P{@
+This pack holds FF3AE's own files (by AMMO, GPL-2.0-or-later: see LICENSE.txt) and Capcom's
+material in the game's ROM files. It holds no emulator, no MiSTer core and no other third-party
+software. This file says which parts are not AMMO's.
+@}NO3P@
+
+SPDX-License-Identifier of FF3AE's own code: GPL-2.0-or-later
+
+
+CAPCOM'S MATERIAL
+-----------------
+The game's ROM files hold graphics, music, sound and data from Capcom's Final Fight 3, converted:
+
+  MAME/roms/ddsom.zip
+  HBMAME/roms/@HBSET@.zip
+@MAME,MAC,HB{@
+  (and the same files in an emulator folder's roms/)
+@}MAME,MAC,HB@
+  MiSTer/games/mame/@SET@.zip
+  Darksoft/@DSF@/, Boards/Phoenix/, Boards/B-board/
+
+They hold none of Capcom's original arcade ROMs. The QSound chip's program (dl-1425.bin, MAME's
+qsound set) is not in any pack: users supply their own (README.txt).
+
+Those bytes are Capcom's. They are not AMMO's, AMMO does not license them, and no licence in a
+pack covers them. Final Fight 3, the Final Fight trademark, Dungeons & Dragons: Shadow over
+Mystara's ROM layout names and the CPS-2 belong to Capcom and others.
+This work is neither official nor licensed by Capcom.
+
+
+@3P{@
+EMULATORS, CORE AND LIBRARIES (in the packs that hold them)
+-----------------------------------------------------------
+
+@MAME{@
+MAME 0.264
+  Where:    Windows/MAME, Linux/MAME
+  Licence:  GPL-2.0 as a whole (MAME's COPYING, beside each binary as COPYING / COPYING.txt);
+            many of its source files are also under BSD-3-Clause; bgfx is BSD-2-Clause.
+  What:     built by us from MAME's official source, tag mame0264 (THIRD-PARTY.txt gives the
+            build); plugins/ and bgfx/ from the same source tree. A Windows MinGW-w64 build also
+            contains the MinGW-w64 runtime and GCC's runtime libraries (libstdc++ and libgcc:
+            GPL-3.0-or-later with the GCC Runtime Library Exception; the MinGW-w64 runtime and
+            winpthreads: their own permissive licences).
+  Source:   https://github.com/mamedev/mame (tag mame0264), plus any .diff beside the binary.
+
+@}MAME@
+@MAC{@
+SDLMAME 0.264 for macOS
+  Where:    macOS/MAME-arm64, macOS/MAME-intel
+  Licence:  GPL-2.0 (MAME's licence)
+  What:     the SDLMAME project's macOS builds of MAME 0.264 (mame0264-arm64.zip and
+            mame0264-x86.zip from https://sdlmame.lngn.net/stable/), as released; their docs/
+            folder left out.
+  Source:   MAME 0.264: https://github.com/mamedev/mame (tag mame0264).
+
+@}MAC@
+@MAC{@
+SDL2 2.30.12
+  Where:    macOS/MAME-*/Frameworks/SDL2.framework
+  Licence:  zlib
+  Source:   https://github.com/libsdl-org/SDL (release 2.30.12)
+
+@}MAC@
+@HB{@
+HBMAME
+  Where:    Linux/HBMAME (hbmameff3ae), Windows/HBMAME (hbmameff3ae.exe)
+  Licence:  GPL-2.0 (HBMAME's COPYING, beside each binary)
+  What:     built by us from HBMAME's source, commit 1b3a45e64457 (0.289.6x), with this game's
+            driver entry and a small build target with the CPS-2 driver. The additions are in
+            HBMAME/source: ff3ae_entry.inc (appended to src/hbmame/drivers/cps2mis.cpp, the set
+            name added to src/hbmame/hbmame.lst), ff3ae.lua (the build target), ff3ae.flt (its
+            driver filter), sdl_ttf_stub.h, and build_hbmame.sh, which applies them and builds.
+  Source:   https://github.com/Robbbert/hbmame (commit 1b3a45e64457), plus HBMAME/source.
+
+@}HB@
+@CORE{@
+JTCPS2 (MiSTer core)
+  Where:    MiSTer/_Arcade/cores/jtcps2.rbf
+  Licence:  GPL-3.0
+  Author:   Jotego
+  Source:   https://github.com/jotego/jtcores
+
+@}CORE@
+@LIBS{@
+Shared libraries for Linux
+  Where:    Linux/MAME/lib, Linux/HBMAME/lib
+  Licence:  each under its own licence (among them SDL2: zlib; others LGPL, MIT, BSD and similar)
+  What:     unmodified libraries from Ubuntu 24.04 packages, as the binaries were linked; the
+            file names are listed in THIRD-PARTY.txt.
+  Source:   the Ubuntu 24.04 ("noble") source packages, from https://packages.ubuntu.com/ and
+            https://launchpad.net/ubuntu/+source/<package>.
+
+
+@}LIBS@
+SOURCE CODE ON REQUEST
+----------------------
+@MAME,HB{@
+For the GPL-licensed programs we built ourselves (MAME and HBMAME), the source is the upstream
+source named above plus our changes, which are in the pack.
+@}MAME,HB@
+For at least three years after AMMO last distributes a pack, AMMO will provide the complete
+corresponding source code of any GPL or LGPL program in it, at no charge beyond the cost of
+providing it. Ask through the issue tracker at @REPO@
+
+
+@}3P@
+DARKSOFT AND THE BOARD FILES
+----------------------------
+The Darksoft and Boards folders hold only this game's files, in the layouts Darksoft's CPS-2
+Multi and CPS-2 B-boards read. No Darksoft software and no key programmer software is included;
+Boards/B-board/openkey_row.txt is a data line for the openkey-cps2 programmer's table.

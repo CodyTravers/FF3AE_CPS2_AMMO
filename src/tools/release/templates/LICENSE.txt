@@ -1,0 +1,32 @@
+Final Fight 3 Arcade Edition: licence
+=====================================
+
+SPDX-License-Identifier: GPL-2.0-or-later
+
+FF3AE's own code (the game program's code, the conversion and build tools, the HBMAME driver
+entry, the launchers and the MRA) is by AMMO. It is free software: you can redistribute it and/or
+modify it under the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 2 of the License, or (at your option) any later version.
+
+It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General
+Public License below for more details.
+
+Its complete source code is at @REPO@
+
+WHAT THIS LICENCE DOES NOT COVER
+--------------------------------
+- Capcom's material. The game's ROM files in this pack (MAME/roms/ddsom.zip,
+  HBMAME/roms/@HBSET@.zip, MiSTer/games/mame/@SET@.zip, the Darksoft/@DSF@ folder and the
+  Boards folders) hold graphics, music, sound and data from Capcom's Final Fight 3, converted.
+  Those bytes are Capcom's. They are not AMMO's, AMMO does not license them, and nothing in this
+  file grants any right to them. Final Fight 3, the Final Fight trademark and all of the game's
+  assets are the property of Capcom. This work is neither official nor licensed by Capcom.
+@3P{@
+- The emulators, the MiSTer core and the libraries this pack holds. They are other people's work
+  under their own licences: see THIRD_PARTY_NOTICES.txt.
+@}3P@
+
+The full text of the GNU General Public License, version 2, follows.
+
+------------------------------------------------------------------------------------------------

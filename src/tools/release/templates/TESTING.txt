@@ -1,0 +1,45 @@
+FINAL FIGHT 3 ARCADE EDITION: @LABEL@ - TEST CHECKLIST (@NAME@)
+
+Tick what you tested, note the platform, and write up anything wrong in BUG_REPORT.txt.
+Platform / emulator: ______________________   Players tested: 1 [ ]  2 [ ]  3 [ ]
+
+POWER-ON AND ATTRACT
+[ ] DISCLAIMER at power-on (skipped by a button, Start or coin)
+[ ] The title (FF3's logo, ARCADE EDITION, INSERT COIN, CPS2 PORT BY AMMO 2026), the demo, the
+    score table; the loop repeats
+[ ] Sound and music in the attract (DEMO SOUNDS ON, the factory setting)
+
+COIN AND START
+[ ] Coin 1 / 2 / 3 each add a credit (CREDIT n); the service coin adds one
+[ ] P1 / P2 Start start a game; the select: one card per player, no two players on one fighter
+[ ] PLAYERS 3 (service menu): P3's coin and Start work, the 3-player select and HUD
+[ ] A player joins a game already running (PRESS START in the HUD)
+
+ROUNDS (note anything odd: art, scrolling, enemies, sound, slowdown)
+[ ] Each round and its boss (rounds reached: ______), the last boss
+[ ] Both routes: the ship and the bus
+[ ] The cutscenes between rounds; ROUND CLEAR
+[ ] Attack, jump, the jump attacks, throws and grabs, the dash (tap twice), Super (button 3)
+[ ] Weapons and food; breakables
+[ ] Two and three players at once: slowdown, sprites, sound
+
+CONTINUE, GAME OVER, ENDING
+[ ] Last life lost: CONTINUE? from 9; a credit and Start continue, the pick, back in place
+[ ] No credit: GAME OVER, then the initials entry (with a high enough score), the attract
+[ ] The endings: 0 continues = the fighter's page, the route's epilogue, END, congratulations;
+    1 = the fighter's page and the congratulations; 2 or more = the congratulations
+[ ] High scores kept after a power cycle (MAME: nvram/)
+
+SERVICE MENU (MAME / HBMAME: F2)
+[ ] 1 INPUT: every input of P1, P2 and P3 (lever, buttons, coin, start), service, test
+[ ] 2 OUTPUT, 3 SOUND & VOICE (songs and effects play), 4 COLOR BAR, 5 DOT CROSS HATCH
+[ ] 6 DIP SWITCH: change a setting, leave, power-cycle: the setting stayed, and it works
+    (COIN A / B, 2 CREDITS TO START, FREE PLAY, PLAYERS, DEMO SOUNDS, ALLOW CONTINUE)
+[ ] 7 MEMORY CHECK
+[ ] 8 CPU PARTNERS: P2 (or P2+P3) and a PARTNER LEVEL, leave, start a 1P game: COM cards on the select
+    (player 1 picks them), the COM partners play; a coin and P2's Start takes P2 over (the select in its
+    HUD box); a COM never runs out; when no human continues: GAME OVER
+[ ] 9 EXIT back to the attract keeping the credits
+
+BOARDS (if you have one: not tested by us)
+[ ] Darksoft CPS-2 Multi    [ ] Phoenix B-board    [ ] keyed B-board (key programmed)

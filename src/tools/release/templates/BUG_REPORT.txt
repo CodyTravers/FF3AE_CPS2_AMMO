@@ -1,0 +1,27 @@
+FINAL FIGHT 3 ARCADE EDITION - BUG REPORT (one report per bug)
+
+Build id:            @LABEL@, @NAME@
+Platform:            Windows / Linux / macOS / MiSTer / Darksoft / real CPS-2 board (which)
+Emulator:            MAME (version: ____), HBMAME, MiSTer JTCPS2, Darksoft, ...
+Players in play:     1 / 2 / 3      Characters: __________________
+Where:               round ___ (or: attract, title, select, continue, ending, service menu)
+Settings:            factory / changed (DIP SWITCH screen): __________________
+
+What happened:
+
+
+What you expected:
+
+
+How to make it happen again (steps):
+1.
+2.
+3.
+Does it happen every time?  yes / sometimes / once
+
+Attachments (as many as you can):
+- screenshot: MAME / HBMAME F12 (saved in snap/);
+- video: MAME / HBMAME Shift+F12 starts and stops recording (snap/); or a phone video;
+- input recording: start MAME with -record <name>.inp, play
+  to the bug, quit (Esc); the .inp file is in inp/. Say which emulator and version made it;
+- for a crash or freeze: the last screen, and what you pressed just before.

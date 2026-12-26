@@ -1,0 +1,4 @@
+// a source pattern (any file under src/mame) so the filter starts from no driver; then the sets by name
+capcom/cps1.cpp
++ddsom
++ff3ae
