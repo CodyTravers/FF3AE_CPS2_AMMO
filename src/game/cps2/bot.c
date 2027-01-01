@@ -217,7 +217,10 @@ static unsigned screen_sys(uint32_t t)
 static int at_screen(void) { return SCREEN_ID != SCR_GAME && SCREEN_ID != SCR_DEMO; }
 unsigned bot_in0(void)
 {
-	if (at_screen()) return ~(screen_keys(0, scr_t) | screen_keys(1, scr_t) << 8) & 0xffff;
+	/* (scr_t is the last screen's until IN2's read below this frame's turns it: a new screen's first frame reads 0,
+	 * else the select's first frame saw the title's count and could press a phantom Right) */
+	uint32_t t = SCREEN_ID == scr_seen ? scr_t : 0;
+	if (at_screen()) return ~(screen_keys(0, t) | screen_keys(1, t) << 8) & 0xffff;
 	unsigned p1 = hunt(0x0500, f), p2 = hunt(0x0600, f + 13);
 	return ~(p1 | p2 << 8) & 0xffff;
 }
@@ -225,7 +228,7 @@ unsigned bot_in1(void)                                   /* P3: IN1 bits 0-7 (bi
 {
 	unsigned p3 = 0;
 #ifdef BOT_P3
-	if (at_screen()) p3 = screen_keys(2, scr_t);
+	if (at_screen()) p3 = screen_keys(2, SCREEN_ID == scr_seen ? scr_t : 0);
 	else p3 = hunt(BOT_P3_SLOT, f + 27);
 #endif
 	return ~p3 & 0xffff;
@@ -328,6 +331,18 @@ unsigned bot_in2(void)
 	if (SCREEN_ID != scr_seen) { scr_seen = SCREEN_ID; scr_t = 0; } else scr_t++;
 	unsigned st = 0;
 	if (at_screen() || SCREEN_ID == SCR_DEMO) st = screen_sys(scr_t);
+	else {                                               /* in play: a player counting in its HUD box (+92 = 1: two or
+		                                                 * three humans, no continue screen) answers as on the
+		                                                 * screen: a coin, its Start (the HUD's select), Start again */
+		static const uint16_t slots[3] = { 0x0500, 0x0600, 0x1c00 };
+		for (unsigned k = 0; k < 3; k++) {
+			unsigned o = slots[k];
+			if ((r8(o) & 1) || (r8(o + 0x92) & 0x0f) == 0 || (r8(o + 0x92) & 0x0f) > 2) continue;
+			if (!CREDITS) { if (tap(f % 20, 4)) st |= 0x1000; }
+			else if (tap(f % 60, 30)) st |= 0x100u << k;
+			break;
+		}
+	}
 #ifdef BOT_P2_JOIN
 	/* a coin, then Start opens the in-game select ($6B28), a second Start takes the character shown ($6C69) */
 	else if (f >= BOT_P2_JOIN - 60 && f < BOT_P2_JOIN - 56) st |= 0x1000;

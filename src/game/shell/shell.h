@@ -100,3 +100,9 @@ void shell_fade_in(unsigned y);                 /* $EC:0321 */
  * $0C-$0F) by their routine (0 when at is none of them) */
 void shell_power_on(void);
 int shell_intro_step(unsigned at);
+/* shell_cont.c: the continue's steps ($1F00 = $10: $0429 $24-$2C) by their routine (0 when at is none of them) */
+int shell_cont_step(unsigned at);
+/* the parts of shell.c / shell_fx.c the continue shares */
+void shell_window_tables(void);                 /* $EC:5FE5: window 1's rectangle $00-$06 by HDMA */
+void shell_dma_entry(void);                     /* $EC:7412: a DMA queue entry ($00 the offset, $0533 the slot) */
+void shell_pieces(unsigned f);                  /* $EC:74CD: frame f's pieces into the list ($05BB the slot) */

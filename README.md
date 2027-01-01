@@ -126,8 +126,8 @@ Nothing else in `in` is read.
 
 ### 2. Get the builder image (once)
 
-Build the image from this repository's `Dockerfile`, or load the ready-made image file. Both give the same tools
-and the same output.
+Build the image from this repository's `Dockerfile` (the newest source), or load the ready-made image file (version
+1.0). At the same version both give the same tools and the same output.
 
 **Build it from the Dockerfile (the main way).** Clone or download this repository, open a terminal in its folder,
 and run:
@@ -140,8 +140,10 @@ docker build -t ff3ae-builder .
 `Dockerfile` pins, and takes a few minutes.
 
 **Or load the image file (a convenience download).** Download `ff3ae-builder.tar.gz` from this repository's Releases
-page, <https://github.com/CodyTravers/FF3AE_CPS2_AMMO/releases>, into the working folder. Its SHA-256 is
-`03298c1c34ee2dfc96240640d4a2d6f0a974beb44a8eee43e6e32fbb432af976`. Then:
+page, <https://github.com/CodyTravers/FF3AE_CPS2_AMMO/releases>, into the working folder. The version 1.0 file's SHA-256
+is `03298c1c34ee2dfc96240640d4a2d6f0a974beb44a8eee43e6e32fbb432af976`. It builds version 1.0: the source here is newer
+(the Super NES's own continue screen, two or three players on one character in different colours, and fixes), so its
+files differ from this repository's `expected_hashes.txt`; they match the list in the `v1.0` tag. Then:
 
 - Windows (PowerShell, in the working folder): `docker load -i ff3ae-builder.tar.gz`
 - Linux, Docker: `docker load -i ff3ae-builder.tar.gz`

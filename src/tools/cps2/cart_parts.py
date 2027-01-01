@@ -40,6 +40,11 @@ PARTS = (
     (0xEC5723, 0xEC5A00, "the intro plane's row steps (host only: the HDMA tables), $5803 (3 starts), the crawl's "
                          "HDMA tables $592B / $595D (scene.c, CPS-2 only: to $5955 / $5969)"),
     (0xEC5C8D, 0xEC5CA1, "the intro crawl's line steps (10 words)"),
+    (0xEC9D06, 0xEC9D8E, "the continue's texts (PRESS START, CONTINUE?, PLAYER / SELECT, CREDIT, GAME OVER) and its "
+     "lying characters' frames ($9D75, $9D7F, $9D84)"),
+    (0xECA405, 0xECA43D, "the continue's breathing lists by character, PLAYER SELECT's portraits ($A433, $A438)"),
+    (0xECA925, 0xECA94A, "the continue's getting-up lists by character"),
+    (0xECAB0C, 0xECAB16, "the continue's GAME OVER ($AAB1 / $AA0C)"),
     (0xEC5D21, 0xEC5EB2, "the opcodes' routines (read for not_ported's pc only)"),
     (0xEC617A, 0xEC61B4, "the colour window's HDMA tables $617A / $6197 (scene.c gradient())"),
     (0xEC690D, 0xEC695B, "the animation sets' frame tables (39 sets, into $ED:D247)"),

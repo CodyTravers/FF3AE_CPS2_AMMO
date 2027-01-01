@@ -1083,30 +1083,102 @@ static void pal_put(int page, int index, const uint16_t *words, int n)
 	pal_held = 1;
 }
 static uint16_t bg_src[256];                           /* $1800 as last converted: BG lines 0-7, then OBJ lines 0-7 */
+/* Duplicates (docs/m4.md "Duplicates"): two or three players may be on one
+ * character; the first copy shows the SNES's colours, each later one a set of its own (the clothing recoloured, the
+ * hair and skin the SNES's: tools/cps2/player_pals.py, player_pal[character - 1][variant]). Only the CPS palette a
+ * seat's character is drawn in changes (P1's and P2's lines +0D, 0 and 1; P3's palette 16): the engine and its
+ * palette buffer are the SNES's (the harness unchanged). A seat's variant (FF2AE's select_variant: the lowest one no
+ * other copy holds) is kept while it plays and across an area's start, so a copy never changes colour in play: a seat
+ * coming in (a game's start, an area's, a join, a continue, a take-over, a COM's drop-in) keeps the one it had when
+ * it was last in on that character if no copy in play holds it, else takes the lowest free; a game's start takes the
+ * select's (as its cards showed: dup_seed). A line is shown in the seat's set only while it holds its character's
+ * palette as the cart has it (another loaded there, a flash or an effect's: as loaded). */
+static uint8_t dup_chr[3], dup_var[3], dup_live;      /* per seat: the character its variant is for, the variant; the
+                                                       * seats in play at the last look */
+void dup_seed(const uint8_t chr[3], const uint8_t var[3])   /* (arcade.c: a game's start, the select's picks) */
+{
+	for (unsigned k = 0; k < 3; k++) { dup_chr[k] = chr[k]; dup_var[k] = var[k] < 3 ? var[k] : 0; }
+	dup_live = 0;
+}
+/* the seats' variants now; bit k: seat k's changed (its palette to be sent again) */
+static unsigned dup_variants(void)
+{
+	static const uint16_t slot[3] = { 0x0500, 0x0600, P3 };
+	unsigned now[3], live = 0, ch = 0, held[5] = { 0 };
+	for (unsigned k = 0; k < 3; k++) {
+		unsigned c = 0;
+		if ((k < 2 || p3_game()) && (r8(slot[k]) & 1)) c = r8(slot[k] + 1) & 0x3f;
+		now[k] = c >= 1 && c <= 4 ? c : 0;
+		if (now[k]) live |= 1u << k;
+	}
+	for (unsigned k = 0; k < 3; k++)                  /* (the copies playing on keep theirs) */
+		if ((live & dup_live) >> k & 1 && dup_chr[k] == now[k]) held[now[k]] |= 1u << dup_var[k];
+	for (unsigned k = 0; k < 3; k++) {
+		if (!(live >> k & 1) || ((dup_live >> k & 1) && dup_chr[k] == now[k])) continue;
+		unsigned v = dup_chr[k] == now[k] ? dup_var[k] : 0;   /* (a seat coming in: its own again if free) */
+		if (held[now[k]] >> v & 1) for (v = 0; v < 2 && (held[now[k]] >> v & 1); v++) ;
+		held[now[k]] |= 1u << v;
+		if (dup_chr[k] != now[k] || dup_var[k] != v) ch |= 1u << k;
+		dup_chr[k] = (uint8_t)now[k]; dup_var[k] = (uint8_t)v;
+	}
+	dup_live = (uint8_t)live;
+	return ch;
+}
+/* the variant seat k has as character chr, or would have coming in on it now (dup_variants' rule): the continue's
+ * figure and PLAYER SELECT's face (scene.c, through arcade.c cont_variant) */
+unsigned dup_show(unsigned k, unsigned chr)
+{
+	unsigned held = 0, v = dup_chr[k] == chr ? dup_var[k] : 0;
+	for (unsigned j = 0; j < 3; j++) if (j != k && (dup_live >> j & 1) && dup_chr[j] == chr) held |= 1u << dup_var[j];
+	if (held >> v & 1) for (v = 0; v < 2 && (held >> v & 1); v++) ;
+	return v;
+}
+/* the 15 words (pens 1-15) to show for a palette from src: seat k's set when it is a later copy and src is its
+ * character's palette as the cart has it, else src */
+static const uint16_t *dup_words(unsigned k, const uint16_t *src)
+{
+	if (!(dup_live >> k & 1) || !dup_var[k]) return src;
+	const uint16_t *base = &player_pal[dup_chr[k] - 1][0][1];
+	for (unsigned i = 0; i < 15; i++) if (src[i] != base[i]) return src;
+	return &player_pal[dup_chr[k] - 1][dup_var[k]][1];
+}
 /* the sprite palettes from the engine's palette buffer ($1800 + $100: the SNES's OBJ lines 0-7, BGR555): when the
  * character init counts a palette load ($049B), the lines whose words changed (bg_src's second half holds them as
- * last sent; a scene or a shell screen sets spr_pal_reset: all again) */
+ * last sent; a scene or a shell screen sets spr_pal_reset: all again); a seat's line again when its variant changed
+ * (dup_variants) */
 static void sprite_palettes(void)
 {
 	static unsigned seen = 0x100, seen3 = 0x100;
+	unsigned dch = dup_variants();
 	if (spr_pal_reset) { seen = seen3 = 0x100; spr_pal_reset = 0; }
-	if (p3_game() && r8(P3_PAL_N) != seen3) {          /* P3's palette (its own buffer: p3.h) as palette 16 */
+	typedef uint16_t __attribute__((may_alias)) u16a;
+	if (p3_game() && (r8(P3_PAL_N) != seen3 || (dch & 4))) {   /* P3's palette (its own buffer: p3.h) as palette 16 */
 		seen3 = r8(P3_PAL_N);
-		for (unsigned k = 0; k < 15; k++) pal_words[k] = pal_word(r16(P3_PAL + (k + 1) * 2));
+		uint16_t w[15];
+		for (unsigned k = 0; k < 15; k++) w[k] = (uint16_t)r16(P3_PAL + (k + 1) * 2);
+		const uint16_t *s = dup_words(2, w);
+		for (unsigned k = 0; k < 15; k++) pal_words[k] = pal_word(s[k]);
 		pal_words[15] = 0;
 		pal_put(0, 16 * 16, pal_words, 16);
 	}
-	if (r8(0x049b) == seen) return;                    /* the character init counts its palette loads in $049B */
+	if (r8(0x049b) == seen && !(dch & 3)) return;     /* the character init counts its palette loads in $049B */
 	unsigned all = seen > 0xff;
 	seen = r8(0x049b);
-	typedef uint16_t __attribute__((may_alias)) u16a;
+	unsigned seat_of_line[8] = { 3, 3, 3, 3, 3, 3, 3, 3 }, again = 0;   /* (P1's and P2's lines: +0D) */
+	for (unsigned k = 0; k < 2; k++) {
+		unsigned line = r8(0x0500 + 0x100 * k + 0x0d) & 7;
+		if (dup_live >> k & 1) seat_of_line[line] = k;
+		if (dch >> k & 1) again |= 1u << line;
+	}
 	const u16a *src = (const u16a *)&ram[0x1900];
 	uint16_t *last = &bg_src[128];
 	for (unsigned line = 0; line < 8; line++, src += 16, last += 16) {
 		unsigned k = 1;
-		if (!all) while (k < 16 && src[k] == last[k]) k++;
+		if (!all && !(again >> line & 1)) while (k < 16 && src[k] == last[k]) k++;
 		if (k == 16) continue;                         /* (this line as sent) */
-		for (k = 0; k < 15; k++) { last[k + 1] = src[k + 1]; pal_words[k] = pal_word(src[k + 1]); }
+		for (k = 0; k < 15; k++) last[k + 1] = src[k + 1];
+		const uint16_t *s = seat_of_line[line] < 3 ? dup_words(seat_of_line[line], &last[1]) : &last[1];
+		for (k = 0; k < 15; k++) pal_words[k] = pal_word(s[k]);
 		pal_words[15] = 0;
 		pal_put(0, line * 16, pal_words, 16);
 	}
@@ -4357,6 +4429,12 @@ void screen_after(void)                                  /* (arcade.c: after a s
 	bg3_bank_layout[0] = bg3_bank_layout[1] = 0;
 	tail_layout = 0;
 }
+void screen_after_inplace(void)                          /* (arcade.c: after the continue screen over the play, its work
+                                                          * RAM put back: the area's layers drawn again where they were) */
+{
+	screen_after();
+	bg_invalidate();
+}
 
 /* The shell's screens (the attract, the select, the continue, GAME OVER, the test menu) are the arcade shell's:
  * game/cps2/arcade.c (M4). */
@@ -4404,6 +4482,7 @@ static void area_change(void)
 	unsigned next = flow_next();
 	if (next != FLOW_NEXT_AREA) { screen_bright(0xff); screen_fx(); screen_fx(); }   /* (the shell's screens at full brightness;
 	                                                     * the next area stays black until it fades in) */
+again:
 	switch (next) {
 	case FLOW_NEXT_AREA: break;
 	case FLOW_STAGE_CLEAR:                                /* the next stage ($1F03 set by flow_next) after the cutscene
@@ -4419,9 +4498,10 @@ static void area_change(void)
 		}
 #endif
 		break;
-	case FLOW_CONTINUE:                                   /* nobody plays on at an area's end: the SNES's continue
-	                                                     * (the area again), else the game is over */
-		if (!arcade_demo && arcade_continue_restart()) break;
+	case FLOW_CONTINUE:                                   /* nobody plays on at an area's end: the SNES's continue screen
+	                                                     * (one human) or the HUD's counts (two or three), then the
+	                                                     * next area for whoever continues, else the game is over */
+		if (!arcade_demo && (next = (unsigned)arcade_continue_restart()) != FLOW_CONTINUE) goto again;
 		play_end = 1;
 		return;
 	case FLOW_ENDING:                                     /* the last stage cleared: the ending, then the game is over
@@ -4434,6 +4514,7 @@ static void area_change(void)
 		return;
 	}
 	game_stage_start();
+	arcade_area_started();                               /* (two or three humans out as the last area ended: counting) */
 	screen_bright(r8(0x1e21));                           /* (black: the area's fade-in) */
 	screen_fx(); screen_fx();                            /* (both halves at once) */
 	bg_area_start();
@@ -4600,14 +4681,16 @@ static void play(int demo)
 		screen_fx();                                     /* (the brightness, the screen flash: over the palettes) */
 		fx_stage_plan();                                 /* (the next frame's step, made in the idle time) */
 #endif
-		/* nobody left in play ($C0:12F7: $0406 = $FF): the arcade's continue in place (FF2AE's, as arcade Final
-		 * Fight's): the continue screen over the area as the last life left it; who continues drops back in there */
-		if ((st & GAME_AREA_OVER) && r8(0x0406) == 0xff) {
-			if (demo) return;
-			if (!arcade_dropping() && !arcade_continue()) return;   /* (a drop-in under way: the area goes on) */
-			w8(0x0406, 0);
-			st &= ~GAME_AREA_OVER;
-			last = vbl;
+		/* the continue (arcade.c arcade_play_check): a human's last life gone in a game with one human (alone or with
+		 * CPU partners): the SNES's continue screen over the play, who continues drops back in where they fell; two
+		 * or three humans: their counts in the HUD, the play going on with nobody in it ($C0:12F7's $0406 = $FF
+		 * cleared) and an area's end held while only counting humans are left; none left: GAME OVER */
+		if (demo) { if ((st & GAME_AREA_OVER) && r8(0x0406) == 0xff) return; }
+		else {
+			int a = arcade_play_check((st & GAME_AREA_OVER) != 0);
+			if (a < 0) return;
+			if (a & 1) { if (r8(0x0406) == 0xff) w8(0x0406, 0); st &= ~GAME_AREA_OVER; }
+			if (a) last = vbl;
 		}
 		/* the slow motion ($C0:12BF: LDX #4 ... DEX / BPL, five more frames): a step every 6 frames, as the SNES */
 		if (st & GAME_SLOW) { uint32_t w = vbl + 5; while ((int32_t)(vbl - w) < 0) ; last = vbl; }

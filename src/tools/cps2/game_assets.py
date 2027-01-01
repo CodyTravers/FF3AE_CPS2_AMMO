@@ -34,6 +34,7 @@ import game_sprites  # noqa: E402
 import scene_assets  # noqa: E402
 import crawl_assets  # noqa: E402
 import arcade_assets  # noqa: E402
+import player_pals  # noqa: E402
 import ff3_scripts  # noqa: E402
 import ff3_unpack  # noqa: E402
 import bg_census as B  # noqa: E402
@@ -643,6 +644,9 @@ def main(cart, out):
         for k in range(1, 8):
             gfx += G.encode_16([[15] * 16 if 8 - k <= y < 8 else list(r) for y, r in enumerate(t)])
     WIN = 0x800000
+    sc_cloth = len(gfx) // 128                       # the continue's clothes (a copy's colours: player_cloth.py)
+    for i in sorted(sc["cloth"]):
+        gfx += G.encode_16(sc["cloth"][i])
     if len(gfx) > WIN:
         raise SystemExit("sprites reach the scroll window")
     gfx += b"\xff" * (WIN - len(gfx))
@@ -937,6 +941,19 @@ extern const uint16_t bg_cells[];   /* the patch overlays' cells, all areas' (eq
              + ("" if sc["cut"] else "0") + "};")
     H.append(f"#define SCENE_OBJS {len(sc['objs'])}\nextern const uint32_t scene_obj_src[SCENE_OBJS];")
     C.append("const uint32_t scene_obj_src[SCENE_OBJS] = {" + ",".join(f"0x{a:06x}" for a in sc["objs"]) + "};")
+    ck = sorted(sc["cloth"])
+    H.append(f"#define SC_CLOTH {sc_cloth}   /* the continue's 8x8s' clothing pixels: scene_cloth[k - SC_CLOTH_LO] - 1 "
+             "on from here for the 8x8 SC_OBJ + k (0: none), drawn over it in a copy's colours */")
+    H.append(f"#define SC_CLOTH_LO {ck[0]}\n#define SC_CLOTH_N {ck[-1] - ck[0] + 1}\nextern const uint8_t scene_cloth[SC_CLOTH_N];")
+    if len(ck) > 255:
+        raise SystemExit("the continue's clothes past 8-bit numbers")
+    C.append("const uint8_t scene_cloth[SC_CLOTH_N] = {" + ",".join(
+        str(ck.index(k) + 1 if k in sc["cloth"] else 0) for k in range(ck[0], ck[-1] + 1)) + "};")
+    H.append("extern const uint16_t scene_cloth_pal[2][4][3][16];   /* [the lying figure, the face][character - 1][set]: "
+             "SNES words, set 0 the picture's own */")
+    C.append("const uint16_t scene_cloth_pal[2][4][3][16] = {" + ",".join("{" + ",".join("{" + ",".join(
+        "{" + ",".join(f"0x{w:04x}" for w in p) + "}" for p in sc["cloth_pals"][kind, id]) + "}" for id in range(1, 5)) + "}"
+        for kind in ("lie", "face")) + "};")
     H.append(f"#define SC_E16 {sc_e16}   /* a 16x16 OAM entry whole, widened: the 2 x 1 block at SC_E16 + j / 8 * 16 + "
              "j % 8 * 2 for scene_e16[j] */")
     H.append(f"#define SC_E32 {sc_e32}   /* a 32x32 entry whole, widened: the 3 x 2 block at SC_E32 + j / 5 * 32 + "
@@ -990,6 +1007,9 @@ struct scene_screen {        /* a cutscene's picture screen at a screen-on ($81)
         f"{{{s_},{enc[0][0] + at_},{x0},{y0},{w},{h}}}" for (s_, x0, y0, w, h, _t), at_ in zip(crawl, crawl_at)) + "};")
     H += arc_h
     C += arc_c
+    pp_h, pp_c = player_pals.add(rom)                 # the players' sets of colours for duplicates (player_pals.py)
+    H += pp_h
+    C += pp_c
     open(os.path.join(out, "assets.h"), "w").write("\n".join(H) + "\n")
     open(os.path.join(out, "assets.c"), "w").write("\n".join(C) + "\n")
     print(f"gfx {len(gfx)} bytes; scroll2 {enc[0][1]} tiles, scroll3 {enc[1][1]} tiles; front {len(fr_codes.tiles)} "

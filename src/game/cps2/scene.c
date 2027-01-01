@@ -47,6 +47,7 @@ extern void *game_np_buf[5];               /* game.c: not_ported's landing (main
 struct prekey {                             /* what the sprite list's head is drawn from (sprites()) */
 	uint8_t grad, nband, gx0, gx1, win, wx0, wx1, wy0, wy1, odd;   /* (odd: BG1's x scroll's parity, the widened
 	                                                                * edges') */
+	uint8_t bd, pad;                        /* (the backdrop not black: drawn under everything, bd_fill()) */
 	uint16_t bands;                         /* (the gradient's runs: their version, gradient()) */
 } __attribute__((aligned(2)));
 /* (the speed pass 6) crawl_list's scratch (sprites()): in the work RAM's free page past main.c's BG_CVT ($FFF172 on,
@@ -108,6 +109,10 @@ struct scratch {
 	uint8_t mode7, crawl, crawl_font, nopads;   /* $2105 mode 7; the crawl drawn; its font at $7F:0000; no pads */
 	uint8_t left;                           /* the leave hook asked */
 	int (*leave)(void);                     /* (the attract's intro: arcade.c's coin / Start / test, each vblank) */
+	unsigned (*joy)(int pad);               /* (the continue: arcade.c's pads for the SNES's pads 1 / 2) */
+	uint8_t bd_was;                         /* (the backdrop's colour not black when the list was made) */
+	void (*after)(void);                    /* (the continue: arcade.c's, after each shell frame) */
+	uint8_t cont_in;                        /* the continue's fade-in (its step $24) is over */
 	uint8_t fix[3];                         /* the fixed colour ($2132): r, g, b */
 	int16_t crawl_key;                      /* the key frame scroll2 shows (-1 none) */
 	uint8_t nlvl, lvl_i[24], lvl_h[24];     /* the crawl's text levels: subtracted intensity, halved */
@@ -129,6 +134,8 @@ struct scratch {
                                                                       * order, scroll1-3 on (0x0E) */
 _Static_assert(0x2000 + sizeof(struct scratch) <= RAM_SIZE, "the scene's scratch passes work RAM's end");
 static void text_clear_all(void);
+static int in_bg3(unsigned v);
+static void text_cell(unsigned v, unsigned w);
 
 /* ---------------------------------------------------------------- the blocks the CPU reads */
 void shell_unpack(uint32_t src, uint32_t dst)
@@ -290,6 +297,25 @@ static unsigned fixed_math(unsigned w, unsigned bit)
 	}
 	return out;
 }
+/* the continue: a second or third copy's colours (docs/m4.md "Duplicates", tools/cps2/player_cloth.py). OBJ line p
+ * (4 and 5 the lying figure's, 6 and 7 PLAYER SELECT's face's) while it holds a character's picture palette as the
+ * cart has it: that picture's words with the clothes in the set the screen's player has as that character, shown as
+ * sprite palette 8 + p - 4 by the clothes' own tiles (cloth_over); 0: the SNES's colours */
+unsigned cont_variant(unsigned chr);                    /* arcade.c */
+static const uint16_t *cloth_words(unsigned p)
+{
+	if (!SC->joy || p < 4) return 0;
+	const uint16_t *cg = &SC->cg[128 + p * 16];
+	for (unsigned c = 0; c < 4; c++) {
+		const uint16_t (*set)[16] = scene_cloth_pal[p >= 6][c];
+		unsigned k = 1;
+		while (k < 16 && cg[k] == set[0][k]) k++;
+		if (k < 16) continue;
+		unsigned v = cont_variant(c + 1);
+		return v ? set[v] : 0;
+	}
+	return 0;
+}
 static void palettes(void)
 {
 	static uint16_t words[16];
@@ -331,6 +357,11 @@ static void palettes(void)
 				words[k] = cps_colour(p >= 4 ? fixed_math(SC->cg[128 + p * 16 + k + 1], 0x10) : SC->cg[128 + p * 16 + k + 1]);
 			words[15] = 0;
 			cps2_palette(0, p * 16, words, 16);
+			const uint16_t *cw = cloth_words(p);
+			if (cw) {                               /* (the continue's clothes in a copy's colours) */
+				for (unsigned k = 0; k < 15; k++) words[k] = cps_colour(fixed_math(cw[k + 1], 0x10));
+				cps2_palette(0, (8 + p - 4) * 16, words, 16);
+			}
 		}
 	}
 	if (SC->crawl && (all || (ln & 1))) {           /* the plane: CGRAM 1-15 as scroll2's palette 0 */
@@ -357,7 +388,9 @@ static void palettes(void)
 			words[0] = cps_colour(SC->line_rgb[SC->band_y[k]]);
 			cps2_palette(0, (8 + k) * 16, words, 1);
 		}
-		words[0] = 0xF000;                          /* scroll1 24 and sprites 31: black (the windows) */
+		words[0] = cps_colour(fixed_math(0, 0x20)); /* scroll1 24 and sprites 31: the backdrop (the windows; black
+		                                             * but where colour math adds the fixed colour to it: the
+		                                             * continue's flash, $EC:A94A) */
 		cps2_palette(0, 31 * 16, words, 1);
 		cps2_palette(1, 24 * 16, words, 1);
 	}
@@ -380,8 +413,15 @@ static void pal_whole(void)
 	palettes();
 	cps2_pal_hold = 0;
 }
+static void sprites(void);
+static void frame_out(void);
 void shell_wait_frame(void)
 {
+	/* (the continue: its step $24 fades the screen in inside the step, its sprites, window and scrolls set: the list
+	 * and the scrolls made at each of those waits too, not only after the shell's frame. Only until that step's frame
+	 * is over (cont_in): in the count the shell's wait comes after its new OAM and before the new pose's tiles are
+	 * sent, so a list made there is a frame of the new entries on the old tiles: the head scrambled at each move) */
+	if (SC->joy && !SC->blank && !SC->cont_in && r16(0x0429) == 0x25) { sprites(); shell_scroll(); frame_out(); }
 	if (SC->text_dirty[0] | SC->text_dirty[1]) text_layout();
 	pal_whole();
 	scene_frame_wait();
@@ -411,6 +451,10 @@ static const struct scene_screen *screen_of(unsigned n, unsigned at)
  * floor(1.5 scroll); a sprite (or a window's or the gradient's edge) at SNES screen x s sits at
  * ceil(1.5 (s + cam)) - floor(1.5 cam), cam BG1's x scroll: on BG1's grid */
 static int wx(int s) { return (3 * s + 1 + (SC->cam & 1)) >> 1; }   /* (the same, by cam's parity alone) */
+/* a sprite's: on the continue's screen (its picture never scrolls: cam even) an odd one rounded down. Up, a piece whose
+ * first column is clear leaves a pixel open beside an even neighbour: Lucia's head at one of its moves, the wall
+ * through her for 26 rows, the one such place in the continue's frames; down, none has any */
+static int ox(int s) { return wx(s) - (SC->joy && !(SC->cam & 1) ? s & 1 : 0); }
 /* a layer's picture streamed into its tilemap: the widened picture repeats every 1.5 x its SNES width (768 pixels
  * for a 512-pixel BG), not a divisor of the tilemap's 1024 (scroll2) / 2048 (scroll3) pixels, so the columns the
  * screen shows (25 / 13 at the scroll) are written as it scrolls, each tilemap column the picture's column at its
@@ -513,6 +557,8 @@ static void screen_on(void)
 {
 	unsigned n = r16(0x05a4) & 0xff, at = r16(0x05aa);
 	if (!n && !at && r16(0x0429) == 1) at = 1;      /* (the intro's CAPCOM, step 0: keyed scene 0 at 1) */
+	if (r8(0x1f00) == 0x10) at = r16(0x0429);       /* (the continue: keyed scene 0 at its step, $25: the press and
+	                                                 * the wall; $2C, GAME OVER alone, none) */
 	SC->crawl = 0;
 	SC->screen = screen_of(n, at);
 	SC->bscreen = screen_of(n | 0x80, at);
@@ -574,7 +620,7 @@ void shell_ppu(unsigned reg, unsigned v)
 	if (reg == 0x2132) { fixed_colour(v); return; }
 	if (SC->mode7 && (reg == 0x420c || (reg >= 0x4300 && reg < 0x4380))) return;   /* (the crawl's HDMA: its matrix
 	                                                                                 * and colour math, drawn here) */
-	if (reg == 0x420c || reg == 0x212e || reg == 0x2101) SC->spr_dirty = 1;
+	if (reg == 0x420c || reg == 0x212e || reg == 0x2101 || reg == 0x212c) SC->spr_dirty = 1;
 	if (reg >= 0x4360 && reg <= 0x436a) { SC->hdma6[reg - 0x4360] = (uint8_t)v; return; }
 	if (reg == 0x420c) {                            /* the HDMA channels: 4-5 window 1, 6 the gradient, 7 with 5
 		                                                 * the effect $97's closing windows */
@@ -719,8 +765,16 @@ void shell_vram_dma(unsigned v, uint32_t src, unsigned n)
 		SC->font_code = (uint16_t)(SC->unp7e == 0xef3a2a ? S1_SFONT : S1_EFONT);
 		return;
 	}
+	if (in_bg3(v) && (src >> 16 & 0x40) == 0 && (src & 0xffff) < 0x2000) {   /* BG3's map words from work RAM (the
+		                                                                      * continue's numbers, $EC:18FB) */
+		for (unsigned i = 0; i + 1 < n && in_bg3(v + i / 2); i += 2)
+			text_cell(v + i / 2, r16((src + i) & 0x1fff));
+		return;
+	}
 	unsigned ob = obj_base();
 	if (v < ob || v >= ob + 0x2000) return;          /* the pictures, BG3's map: converted / words */
+	if (SC->unp7e == 0xecb800 && src >= 0x7e2000 && src < 0x7f0000) src = src - 0x7e0000 + 0x7c0000;   /* (the
+	                                                 * continue's set at set 0's place: its keys, scene_assets) */
 	if (SC->crawl_font && src >= 0x7f4000 && src < 0x7fc000) src = src - 0x7f4000 + 0x7d0000;   /* (the crawl's
 	                                                                                    * letters: scene_assets) */
 	unsigned c = 0;
@@ -754,6 +808,7 @@ void shell_cgram_dma(unsigned i, uint32_t src, unsigned n)
 		SC->cg[(i + k / 2) & 0xff] = (uint16_t)(lo | hi << 8);
 		SC->cg_lines |= (uint16_t)line_bit((i + k / 2) & 0xff);
 	}
+	if (SC->joy && (i & 0xff) >= 0xc0) SC->spr_dirty = 1;   /* (the continue: the clothes by the line's palette) */
 }
 /* a BG3 map word (its map: 32 columns, 32 or 64 rows) on scroll1: its tile in the font the shell sent (the
  * scenes' $EF:3A2A at $7000, the ending's $ED:BA31 at $6800 / $4800), 1:1 (the ruling "text 1:1"), each row placed
@@ -888,7 +943,7 @@ void shell_cgram_fill(unsigned i, unsigned n)
 unsigned shell_joy(unsigned x)                      /* $4218 + x: pad 1 low, high, pad 2 low, high */
 {
 	if (SC->nopads) return 0;                       /* (the attract's intro: the platform's coin and Start) */
-	unsigned w = pad_snes(x >> 1 & 1);
+	unsigned w = SC->joy ? SC->joy(x >> 1 & 1) : pad_snes(x >> 1 & 1);
 	return x & 1 ? w >> 8 & 0xff : w & 0xff;
 }
 
@@ -981,6 +1036,24 @@ static volatile uint16_t *black_span(volatile uint16_t *o, int x0, int x1, int y
 	if (x1 <= x0 || !h) return o;
 	unsigned n = (unsigned)(x1 - x0 + 15) / 16;
 	return black_rect(o, from_left ? x0 : x1 - 16 * (int)n, y, n, h);
+}
+/* the backdrop: black but where colour math adds the fixed colour to it ($2131 bit 5): then the whole screen in its
+ * colour (sprite palette 31's pen 0), under every layer (priority 1, as the gradient's bars) */
+static int bd_on(void)
+{
+	return (SC->cgadsub & 0xa0) == 0x20 && !(SC->cgwsel & 0x02) && (SC->fix[0] | SC->fix[1] | SC->fix[2]);
+}
+static volatile uint16_t *bd_fill(volatile uint16_t *o)
+{
+	for (int y = 0; y < 224 && o < cps2_obj_end; y += 16)
+		for (int x = 0; x < 384 && o < cps2_obj_end; x += 256) {
+			o[0] = (uint16_t)(((x + 64) & 0x3ff) | 1 << 13);
+			o[1] = (uint16_t)((y + 16) & 0x3ff);
+			o[2] = (uint16_t)(SC_ROWS + 16 * 15);
+			o[3] = (uint16_t)(31 | 15 << 8);
+			o += 4;
+		}
+	return o;
 }
 static volatile uint16_t *window_mask(volatile uint16_t *o)
 {
@@ -1235,6 +1308,27 @@ static __attribute__((noinline)) volatile uint16_t *crawl_list(volatile uint16_t
 	return ra0;
 }
 #endif
+/* the clothes of an entry just drawn (sz x sz 8x8s from tile t at sx, sy) over it, in its line's copy's palette: its
+ * 8x8s' clothing pixels (scene_cloth), each placed as its 8x8 (the entries drawn after it cover them as they cover it) */
+static volatile uint16_t *cloth_over(volatile uint16_t *o, unsigned t, unsigned sz, int sx, int sy, unsigned a3,
+                                     unsigned pr, int clip, int cx0, int cy0, int cx1, int cy1)
+{
+	unsigned fx = a3 >> 5 & 1, fy = a3 >> 6 & 1;
+	for (unsigned dy = 0; dy < sz; dy++)
+		for (unsigned dx = 0; dx < sz; dx++) {
+			unsigned k = SC->obj_code[tile_at(t, dx, dy)] - (SC_OBJ + SC_CLOTH_LO);
+			if (k >= SC_CLOTH_N || !scene_cloth[k]) continue;
+			int px = sx + 8 * (int)(fx ? sz - 1 - dx : dx), py = sy + 8 * (int)(fy ? sz - 1 - dy : dy);
+			if (clip && (px + 8 <= cx0 || px >= cx1 || py + 8 <= cy0 || py >= cy1)) continue;
+			if (o >= cps2_obj_end) return o;
+			o[0] = (uint16_t)(((ox(px) - (fx ? 4 : 0) + 64) & 0x3ff) | pr);
+			o[1] = (uint16_t)((py - (fy ? 8 : 0) + 16) & 0x3ff);
+			o[2] = (uint16_t)(SC_CLOTH + scene_cloth[k] - 1);
+			o[3] = (uint16_t)((a3 & 0x60) | (8 + (a3 & 7) - 4));
+			o += 4;
+		}
+	return o;
+}
 static void sprites(void)
 {
 	/* the list as it was while the shell's OAM and the rest stay (most frames: the 68000 has no time to spare) */
@@ -1267,6 +1361,7 @@ static void sprites(void)
 		if (SC->oam_seen[i] != oam[i]) { SC->oam_seen[i] = oam[i]; same = 0; }
 #endif
 	if ((r16(0x0404) ^ SC->cam) & 1) same = 0;      /* (the widened grid's parity: BG1's x scroll's, wx) */
+	if (bd_on() != SC->bd_was) { SC->bd_was = (uint8_t)bd_on(); same = 0; }
 	SC->cam = (uint16_t)r16(0x0404);
 	if (same) return;
 	SC->spr_dirty = 0;
@@ -1280,6 +1375,7 @@ static void sprites(void)
 	hk.wx0 = SC->wx0; hk.wx1 = SC->wx1; hk.wy0 = SC->wy0; hk.wy1 = SC->wy1;
 	hk.bands = SC->grad_on ? SC->bands : 0;
 	hk.odd = (uint8_t)(SC->cam & 1);
+	hk.bd = SC->bd_was; hk.pad = 0;
 	unsigned bank = (unsigned)cps2_sprites_bank() & 1;
 	typedef uint16_t __attribute__((may_alias)) u16a;
 	const u16a *k1 = (const u16a *)&hk, *k2 = (const u16a *)&SC->pre[bank];
@@ -1291,6 +1387,7 @@ static void sprites(void)
 		 * layer's pixel; 0 would be hidden everywhere); their rows outside window 1 after its mask, over it
 		 * (priority 4: the BGs masked there show the backdrop) */
 		unsigned m0 = hk.win ? win_row(SC->wy0) : 0, m1 = hk.win ? win_row(SC->wy1) : 224;
+		if (hk.bd) o = bd_fill(o);
 		if (SC->grad_on) o = bars(o, m0, m1, 1);
 		if (hk.win) {
 			o = window_mask(o);                     /* (the BGs masked: under the sprites) */
@@ -1339,7 +1436,11 @@ static void sprites(void)
 			if (sx < ln_x0[k]) ln_x0[k] = (int16_t)sx;
 			if (sx + w > ln_x1[k]) ln_x1[k] = (int16_t)(sx + w);
 		}
-	for (int e = 127; e >= 0; e--) {                /* (entry 0 on top on the SNES: drawn last here) */
+	unsigned cloth = 0;                             /* (the lines whose clothes show a copy's colours: the continue) */
+	for (unsigned p = 4; p < 8; p++) if (cloth_words(p)) cloth |= 1u << p;
+	for (int e = SC->tm & 0x10 ? 127 : -1; e >= 0; e--) {   /* (entry 0 on top on the SNES: drawn last here; none
+		                                                     * while the main screen has no sprites: $212C bit 4,
+		                                                     * the continue's GAME OVER) */
 		unsigned xy = r16e(0x0100 + 4 * e);         /* (x | y << 8; hidden at y $E0 on) */
 		if (xy >= 0xe000) continue;
 		unsigned ta = r16e(0x0102 + 4 * e), t = ta & 0x1ff;   /* (the tile, the attribute's bit 0 its 9th bit) */
@@ -1393,11 +1494,12 @@ static void sprites(void)
 				if (o >= cps2_obj_end) break;
 				/* (widened: a 16x16 entry 24 pixels in a 2 x 1 block, its last 8 empty: flipped, they come first;
 				 * a 32x32 one 48 in a 3 x 2) */
-				o[0] = (uint16_t)(((wx(sx) - (sz == 2 && (a3 & 0x20) ? 8 : 0) + 64) & 0x3ff) | pr);
+				o[0] = (uint16_t)(((ox(sx) - (sz == 2 && (a3 & 0x20) ? 8 : 0) + 64) & 0x3ff) | pr);
 				o[1] = (uint16_t)((sy + 16) & 0x3ff);
 				o[2] = (uint16_t)code;
 				o[3] = (uint16_t)(a3 | (sz == 4 ? 0x1200 : 0x0100));
 				o += 4;
+				if (cloth >> (a3 & 7) & 1) o = cloth_over(o, t, sz, sx, sy, a3, pr, clip, cx0, cy0, cx1, cy1);
 #ifdef SCENE_STATS
 				nwhole++;
 #endif
@@ -1432,13 +1534,14 @@ static void sprites(void)
 				if (o >= cps2_obj_end) break;
 				/* (the 8x8, widened to 12 pixels, sits at the CPS tile's top left: flipped, at its right; down,
 				 * 8 rows at its bottom) */
-				o[0] = (uint16_t)(((wx(px) - (fx ? 4 : 0) + 64) & 0x3ff) | pr);   /* (the list's x 64) */
+				o[0] = (uint16_t)(((ox(px) - (fx ? 4 : 0) + 64) & 0x3ff) | pr);   /* (the list's x 64) */
 				o[1] = (uint16_t)((py - (fy ? 8 : 0) + 16) & 0x3ff);
 				o[2] = (uint16_t)code;
 				o[3] = a3;
 				o += 4;
 			}
 		}
+		if (cloth >> (a3 & 7) & 1) o = cloth_over(o, t, sz, sx, sy, a3, pr, clip, cx0, cy0, cx1, cy1);
 	}
 #if defined(CRAWL_ASM) && !defined(CRAWL_TEST)
 drawn:;
@@ -1447,16 +1550,16 @@ drawn:;
 	for (unsigned k = 0; k < ncb; k++) {            /* the cut entries drawn whole: their part outside it black */
 		int x0 = cb_x[k], y0 = cb_y[k], x1 = x0 + cb_s[k], y1 = y0 + cb_s[k];
 		int m0 = y0 > cy0 ? y0 : cy0, m1 = y1 < cy1 ? y1 : cy1;   /* (the rows inside: left and right of it) */
-		if (y0 < cy0) o = black_span(o, wx(x0), wx(x1), y0, (unsigned)((y1 < cy0 ? y1 : cy0) - y0), 1);
-		if (y1 > cy1) o = black_span(o, wx(x0), wx(x1), y0 > cy1 ? y0 : cy1, (unsigned)(y1 - (y0 > cy1 ? y0 : cy1)), 1);
-		if (m0 < m1 && x0 < cx0) o = black_span(o, wx(x0), ex0, m0, (unsigned)(m1 - m0), 0);
+		if (y0 < cy0) o = black_span(o, ox(x0), wx(x1), y0, (unsigned)((y1 < cy0 ? y1 : cy0) - y0), 1);
+		if (y1 > cy1) o = black_span(o, ox(x0), wx(x1), y0 > cy1 ? y0 : cy1, (unsigned)(y1 - (y0 > cy1 ? y0 : cy1)), 1);
+		if (m0 < m1 && x0 < cx0) o = black_span(o, ox(x0), ex0, m0, (unsigned)(m1 - m0), 0);
 		if (m0 < m1 && x1 > cx1) o = black_span(o, ex1, wx(x1), m0, (unsigned)(m1 - m0), 1);
 	}
 	for (unsigned k = 0; k < nst; k++) {            /* the 8x8s across the window's edges: their part outside it
 		                                         * black (16-pixel bars: up to 4 more pixels outside too) */
 		int px = st_x[k], py = st_y[k];
-		if (py < cy0) o = black(o, wx(px), py, (unsigned)(cy0 - py));
-		if (py + 8 > cy1) o = black(o, wx(px), cy1, (unsigned)(py + 8 - cy1));
+		if (py < cy0) o = black(o, ox(px), py, (unsigned)(cy0 - py));
+		if (py + 8 > cy1) o = black(o, ox(px), cy1, (unsigned)(py + 8 - cy1));
 		if (px < cx0) o = black(o, ex0 - 16, py, 8);
 		if (px + 8 > cx1) o = black(o, ex1, py, 8);
 	}
@@ -1579,6 +1682,8 @@ static void scene_pause(unsigned req)
 /* one entry of the shell ($1F00 = req) on a fresh scratch, to its exit; with a leave hook (the attract's intro) the
  * shell gets no pads and the run ends when the hook asks (it is called each vertical blank: the cabinet's coins) or
  * at step stop (0: none). Returns 1 when left by the hook. */
+static unsigned (*run_joy)(int pad);               /* (the next shell_run's pads and after-frame hook: the continue) */
+static void (*run_after)(void);
 static int shell_run(unsigned req, int (*leave)(void), unsigned stop)
 {
 	/* what the screen showed (the game, a shell screen) goes at once, as the SNES's screen is black there (its fade,
@@ -1606,7 +1711,9 @@ static int shell_run(unsigned req, int (*leave)(void), unsigned stop)
 	SC->obsel = 0x62;                               /* ($8B's: 16 x 16 and 32 x 32, the tiles at $4000) */
 	SC->tm = 0x17;
 	SC->leave = leave;
-	SC->nopads = leave != 0;
+	SC->joy = run_joy;
+	SC->after = run_after;
+	SC->nopads = leave != 0 && !run_joy;
 	level_b = 99;
 	SC->cg_dirty = 1;                               /* (every palette the shell uses made at once, black while
 	                                                 * blank: not the game's left there, a frame of a sprite in its
@@ -1626,6 +1733,8 @@ static int shell_run(unsigned req, int (*leave)(void), unsigned stop)
 		shell_enter();
 		shell_scroll();
 		while (shell_frame(0xec027f)) {
+			if (r16(0x0429) == 0x25) SC->cont_in = 1;   /* (the continue's fade-in done: shell_wait_frame) */
+			if (SC->after) SC->after();
 			if (SC->crawl) crawl_draw();
 			sprites();
 			shell_scroll();
@@ -1643,12 +1752,30 @@ static int shell_run(unsigned req, int (*leave)(void), unsigned stop)
 		}
 	}
 	SC->leave = 0;
+	SC->joy = 0;
+	SC->after = 0;
+	run_joy = 0;
+	run_after = 0;
 	SC->blank = 1;                                  /* ($EC:024B: the screen blanked) */
 	palettes();
 	scene_frame_wait();
 	return SC->left;
 }
 void cutscene(unsigned req) { shell_run(req, 0, 0); }
+/* the continue ($1F00 = $10: game/shell/shell_cont.c), for arcade.c: joy gives the SNES's pads 1 / 2 (the seats'
+ * players', Start only when it can be paid), vblank is called each vertical blank (the coins; nonzero: the screen
+ * ends there), after after each shell frame (the credits, the arcade's lines). Its result in $1F15 / $1F16. */
+void scene_continue(unsigned (*joy)(int pad), int (*vblank)(void), void (*after)(void))
+{
+	run_joy = joy;
+	run_after = after;
+	shell_run(0x10, vblank, 0);
+}
+/* (arcade.c: a line of text in the shell's BG3 map, its font's letters, palette p: the continue's INSERT COIN) */
+void scene_bg3_text(unsigned v, const char *t, unsigned p)
+{
+	for (; *t; t++, v++) text_cell(v, ((unsigned)(unsigned char)*t | 0x100 | p << 10 | 0x2000) & 0xffff);
+}
 /* the attract's intro (FF2AE's CAPCOM and story): the SNES's power-on entries from its second ($C0:0000): CAPCOM
  * ($1F00 = 0), the crawl's music (sound command 1, set 2: $C0:0073), the crawl and the story ($1F00 = 1) to the
  * SNES's title (step $10). leave: the cabinet's coin / Start / test (arcade.c), each vertical blank. Returns 1 when

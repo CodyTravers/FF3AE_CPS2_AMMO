@@ -68,6 +68,20 @@ static unsigned name(unsigned o, unsigned y)
 	return y + 8;
 }
 
+/* (arcade) the player's name and portrait now, into an empty queue: the pass sends name() only when nothing before
+ * it was queued, which a CPU partner's fight can keep from happening for long; after a drop-in in a new character
+ * (arcade.c) the box kept the old name. Never called on the SNES's path (the harness). */
+void hud_name_now(unsigned o)
+{
+	if (r16(0x1e4a) | r16(0x1e53) | r16(0x0fc0)) return;
+	if (o8(o, 0x01) == o8(o, 0x8e)) return;
+	w16(0x1e4a, 0x1300);
+	w8(0x1e4c, 0);
+	unsigned y = name(o, 0x1300);
+	if (y == 0x1300) w16(0x1e4a, 0);
+	else w16(y, 0);
+}
+
 /* $C0:3625: the score (+1A, +18: 8 BCD digits, tiles from $C02AD5) when +91 says it changed */
 static unsigned score(unsigned o, unsigned y)
 {

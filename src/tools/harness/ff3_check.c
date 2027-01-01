@@ -242,7 +242,7 @@ static void stage_clock_call(Regs *r) { stage_clock(); }
 static void sfx_consume_call(Regs *r) { sfx_consume(); }
 void snd_command(unsigned cmd, unsigned arg) { (void)cmd; (void)arg; }   /* the SNES sound driver: not modelled */
 void vram_put(unsigned v, unsigned w) { (void)v; (void)w; }               /* VRAM: not compared */
-void shell_wait_frame(void) { }                                            /* the shell's PPU side: not compared */
+void shell_wait_frame(void);                                                /* (below: the VRAM dumps' checks) */
 /* the PPU writes: not compared; for -reads / -ranges, the cart reads CPS-2 makes there (game/cps2/scene.c
  * gradient(): channel 6's HDMA table, walked when the channel goes on), made here the same way */
 static uint8_t hdma6[11], hdma_on;
@@ -321,6 +321,17 @@ void shell_cgram_fill(unsigned i, unsigned n)
 static long vram_dumps, vram_words, vram_bad, cg_words, cg_bad;
 static long shell_ran = -1;                       /* the last frame with a shell slice */
 static int shell_open;                             /* a shell entry runs (its loop's slices until its 'K') */
+/* A shell slice spans a frame's end: its loop top, the step and the script (VRAM written at once: text, numbers),
+ * the wait for the vertical blank, the queues sent after it. A dump at that frame's end holds the slice's part before
+ * the wait, which the port makes only when the slice is replayed (at its 'Y'): the dump of the frame ending inside an
+ * open shell slice is checked at the port's own wait (shell_wait_frame); if it makes none, at the slice's end. */
+static int shell_slice;                            /* a shell slice open (its 'R' read, not its 'Y' / 'K') */
+static long vq[16];
+static int vqn, vqi;
+static const char *cap_dir;
+static void check_vram(const char *dir, long f);
+void shell_wait_frame(void) { if (vqi < vqn) check_vram(cap_dir, vq[vqi++]); }
+static void vq_flush(void) { while (vqi < vqn) check_vram(cap_dir, vq[vqi++]); vqn = vqi = 0; }
 static void check_vram(const char *dir, long f)
 {
 	char path[1024];
@@ -524,6 +535,7 @@ int main(int argc, char **argv)
 	if (!rec) { perror(path); return 2; }
 	if (!fgets(line, sizeof line, rec) || line[0] != 'F') { fprintf(stderr, "rec.txt: no F line first\n"); return 2; }
 	frame = atol(line + 2);
+	cap_dir = argv[2];
 	snprintf(path, sizeof path, "%s/wram_%06ld.bin", argv[2], frame - 1);
 	f = fopen(path, "rb");
 	if (!f || fread(truth, 1, sizeof truth, f) != sizeof truth) { fprintf(stderr, "%s: missing\n", path); return 2; }
@@ -548,8 +560,12 @@ int main(int argc, char **argv)
 		} else if (k == 'F') {
 			long prev = frame;
 			frame = atol(line + 2);
-			if (shell_ran == prev) check_vram(argv[2], frame - 1);   /* (only while the shell runs: the game's
-			                                                         * own VRAM writes are not shadowed) */
+			/* (only while the shell runs: the game's own VRAM writes are not shadowed; a slice's first frame only: the
+			 * frames a blocking fade waits through inside one slice are not compared) */
+			if (shell_ran == prev) {
+				if (shell_slice) { if (vqn < 16) vq[vqn++] = frame - 1; }
+				else check_vram(argv[2], frame - 1);
+			}
 		} else if (k == 'R') {
 			unsigned t, resume, d, p26, sp;
 			sscanf(line + 2, "%x %x %x %x %x", &t, &resume, &d, &p26, &sp);
@@ -562,6 +578,8 @@ int main(int argc, char **argv)
 				}
 				shell_open = 1;
 				shell_ran = frame;
+				shell_slice = 1;
+				vqn = vqi = 0;
 			}
 			nunits = 1;
 			Unit *u = &units[0];
@@ -600,6 +618,8 @@ int main(int argc, char **argv)
 			compare(u, calls[u->port].name, s, extra);
 		} else if (k == 'Y' || k == 'K') {
 			if (k == 'K') shell_open = 0;
+			int was_shell = shell_slice;
+			shell_slice = 0;
 			uint32_t yield = 0;
 			if (k == 'Y') sscanf(line + 2, "%x", &yield);
 			Unit *u = &units[0];
@@ -615,6 +635,7 @@ int main(int argc, char **argv)
 					compare(u, tasks[u->port].name, s, extra);
 				}
 			}
+			if (was_shell) vq_flush();
 			nunits = 0;
 		}
 	}

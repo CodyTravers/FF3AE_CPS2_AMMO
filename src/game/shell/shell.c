@@ -121,24 +121,23 @@ static unsigned sw(unsigned x) { return sb(x) | sb(x + 1) << 8; }
 static void ppu(unsigned reg, unsigned v) { shell_ppu(reg, v & 0xff); }
 /* $EC:5FE5: the window's HDMA tables ($0564 left edges, $056D right edges: line counts and edges) for the
  * rectangle x0 $00, y0 $02, x1 $04, y1 $06 ($08 the scratch); channels 4 / 5 to $2126 / $2127, $05B6 bits 4-5 */
-static void window_tables(void)
+void shell_window_tables(void)
 {
+	/* (a run of more than 127 lines: 127 of them, then the rest, the HDMA's line count being 7 bits) */
 	unsigned y = 0, a = r8(0x02);
-	if (a) {
-		if (a >= 0x80) not_ported(0xec5ff5);
-		w8(0x0564 + y, a); w8(0x056d + y, a); y++;
-		w8(0x0564 + y, 0xff); w8(0x056d + y, 0x00); y++;
-	}
+#define RUN(n, l, r) do { unsigned n_ = (n); \
+		if (n_ >= 0x80) { w8(0x0564 + y, 0x7f); w8(0x056d + y, 0x7f); y++; \
+			w8(0x0564 + y, l); w8(0x056d + y, r); y++; n_ = (n_ - 0x7f) & 0xff; } \
+		w8(0x0564 + y, n_); w8(0x056d + y, n_); y++; \
+		w8(0x0564 + y, l); w8(0x056d + y, r); y++; } while (0)
+	if (a) RUN(a, 0xff, 0x00);
 	a = (r8(0x06) - r8(0x02)) & 0xff;
 	w8(0x08, a);
-	if (a >= 0x80) not_ported(0xec602b);
-	w8(0x0564 + y, a); w8(0x056d + y, a); y++;
-	w8(0x0564 + y, r8(0x00)); w8(0x056d + y, r8(0x04)); y++;
+	RUN(a, r8(0x00), r8(0x04));
 	a = (0xe0 - r8(0x06)) & 0xff;
 	w8(0x08, a);
-	if (a >= 0x80) not_ported(0xec6061);
-	w8(0x0564 + y, a); w8(0x056d + y, a); y++;
-	w8(0x0564 + y, 0xff); w8(0x056d + y, 0x00); y++;
+	RUN(a, 0xff, 0x00);
+#undef RUN
 	w8(0x0564 + y, 0); w8(0x056d + y, 0);
 	static const uint8_t dma[] = { 0x40, 0x00, 0x41, 0x26, 0x42, 0x64, 0x45, 0x64, 0x48, 0x64, 0x43, 0x05, 0x46, 0x05,
 		0x49, 0x05, 0x44, 0x00, 0x47, 0x00, 0x50, 0x00, 0x51, 0x27, 0x52, 0x6d, 0x55, 0x6d, 0x58, 0x6d, 0x53, 0x05,
@@ -212,7 +211,7 @@ static int op_hi(unsigned op, unsigned x)
 		static const uint8_t sel[4] = { 0x03, 0x30, 0x03, 0x30 }, main_[4] = { 0x01, 0x02, 0x04, 0x08 };
 		w8(0x05b4, r8(0x05b4) | sel[k]); ppu(0x2123, r8(0x05b4));
 		w8(0x05b3, r8(0x05b3) | main_[k]); ppu(0x212e, r8(0x05b3));
-		window_tables();
+		shell_window_tables();
 		w16(0x05aa, r16(0x05aa) + 5);
 		return 1;
 	}
@@ -229,7 +228,7 @@ static int op_hi(unsigned op, unsigned x)
 		w8(0x00, sb(x)); w8(0x02, sb(x + 1)); w8(0x04, sb(x + 2)); w8(0x06, sb(x + 3));
 		ppu(0x2125, 0xc3);
 		w8(0x05b3, r8(0x05b3) | 0x10); ppu(0x212e, r8(0x05b3));
-		window_tables();
+		shell_window_tables();
 		unsigned sc = r16(0x05a4) & 0xff;
 		if (sc != 4 && sc != 0x0c && sc != 0x0d) {
 			ppu(0x2130, 0x20); ppu(0x2131, 0x60);
@@ -743,7 +742,7 @@ static void step(void)
 		if (((r16(0x20) | r16(0x22)) & 0x1000) && (r16(0x05a4) & 0xff) != 5) scene_end(1);
 		return;
 	case 0x3248: scene_end(2); return;
-	default: if (!shell_end_step(at) && !shell_intro_step(at)) not_ported(0xec0000 | at);
+	default: if (!shell_end_step(at) && !shell_intro_step(at) && !shell_cont_step(at)) not_ported(0xec0000 | at);
 	}
 }
 

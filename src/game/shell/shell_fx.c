@@ -172,7 +172,7 @@ static void set_ptr(unsigned y)
 	w16(0x30, s);
 }
 /* $EC:7412: a DMA queue entry at $03D2+$0402 ($20 bytes from the pointer + $00, $0533 its VRAM slot) */
-static void dma_entry(void)
+void shell_dma_entry(void)
 {
 	set_ptr(0);
 	unsigned y = r16(0x0402);
@@ -186,7 +186,7 @@ static void dma_entry(void)
 	w16(0x0402, y + 6);
 }
 /* $EC:74CD: frame f's pieces into the list $0360+$03D0 (7 bytes each), the list's end in $04FB / $0517 + slot */
-static void pieces(unsigned f)
+void shell_pieces(unsigned f)
 {
 	set_ptr((shell_mul8(f, 6) + 3) & 0xffff);
 	unsigned y = 0, x = r16(0x03d0);
@@ -248,7 +248,7 @@ static void sprite_start(unsigned y, int script_list)
 	unsigned m = r16(0x067d + y);
 	w16(0x00, m & 0xff00 ? 0 : (r16(0x065d + y) << 5) & 0xffff);
 	frame_set(m >> 8);
-	dma_entry();
+	shell_dma_entry();
 	y = r16(0x05bb);
 	w16(0x046f + y, 1);
 	w16(0x04c3 + y, 0);
@@ -274,7 +274,7 @@ static void frame_show(unsigned y, unsigned x)
 	}
 	if (h) not_ported(0xec0000 | cart16(0xec733f + h * 2));
 	/* $7343 */
-	pieces(cart16(0xedd247 + x));
+	shell_pieces(cart16(0xedd247 + x));
 	y = r16(0x05bb);
 	x = r16(0x063d + y);
 	w16(0x071d + y, cart16(0xedd249 + x));

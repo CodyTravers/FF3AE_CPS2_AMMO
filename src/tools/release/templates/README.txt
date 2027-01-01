@@ -157,14 +157,21 @@ The factory setting is a 2-player cabinet. For 3 players set PLAYERS to 3 in the
 DIP SWITCH screen (below); the setting is kept by the board (MAME: its nvram folder). A player can
 join a game already running with a credit and Start.
 
+Two or three players (CPU partners too) may pick the same fighter: the second and third wear
+different colours, red, blue or green.
+
 CONTINUES AND THE ENDINGS
 -------------------------
-When the last player in play loses their last life, the CONTINUE? count runs from 9 down to 0.
-Press Start (or a button) with a credit, or with free play, to continue, then pick a fighter: the
-players drop back in where they fell. A player who runs out of lives while others play on
-continues from their own place on the screen (PRESS START). Every player starts with 5 lives, as
-on the Super NES. If everyone runs out as an area ends, each player's count runs on its own and
-those who continue start that area again from its beginning, as the Super NES game does.
+Every player starts with 5 lives, as on the Super NES. What happens when they are gone depends on
+how many people are playing:
+  One player, alone or with CPU partners: the Super NES game's own continue screen. CONTINUE?
+    counts from 10 down to 0; Start with a credit, or with free play, opens PLAYER SELECT, where
+    the fighter may be changed, and the player drops back in where they fell.
+  Two or three players: no screen. CONTINUE? counts in that player's own box at the top while the
+    others play on; Start with a credit continues from there. The game is over when every count
+    has run out.
+If the last life goes as an area ends, whoever continues starts the next area. CPU partners
+continue by themselves, at no credit.
 
 The ending: your fighter and the route you took (the ship or the bus) pick its pages, as on the
 Super NES. How long it is depends on the continues used in the whole game, all players added
@@ -188,7 +195,7 @@ you leave.
   FREE PLAY                 OFF*, ON
   PLAYERS                   2*, 3
   DEMO SOUNDS               ON*, OFF
-  ALLOW CONTINUE            YES*, NO (NO: no continue screen when everyone is out)
+  ALLOW CONTINUE            YES*, NO (NO: no player may continue; CPU partners still do)
   (* factory setting)
 
 FF2AE's other settings (lives, difficulty, extra life, infinite time, players hit each other,

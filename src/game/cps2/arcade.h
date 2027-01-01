@@ -12,10 +12,15 @@ void arcade_players(void);                  /* after game_options: the picked pl
 /* each game frame before game_frame: in0-in2 the input words as read (active low); pads the SNES pad words main.c
  * made of them, changed here (the demo's bot, Start only with a credit, a continue's drop-in); 1: the demo ends */
 int arcade_game_frame(unsigned in0, unsigned in1, unsigned in2, uint16_t pads[3]);
-int arcade_continue(void);                  /* nobody left in play ($0406 = $FF): the continue screen over the area;
-                                             * 1: players drop back in there, 0: GAME OVER shown, the game ends */
-int arcade_dropping(void);                  /* a continue's drop-in is under way (main.c: not a new "nobody left") */
-int arcade_continue_restart(void);          /* the SNES's continue at an area's end ($C0:01A7 after it): 1 go on */
+/* each game frame after the engine's: a human's count begun (the continue screen in a one-human game), nobody in
+ * play, an area's end with only counting humans; 0 nothing, 1 the play goes on ($0406 = $FF cleared, the area's
+ * end held this frame), 2 the screen was shown, -1 the game is over (GAME OVER shown) */
+int arcade_play_check(int area_over);
+int arcade_dropping(void);                  /* a continue's drop-in is under way */
+int arcade_continue_restart(void);          /* an area's end with nobody playing on: the continue screen (one human)
+                                             * or the HUD counts (two or three); the next step (flow.h), FLOW_CONTINUE:
+                                             * the game is over */
+void arcade_area_started(void);             /* a new area started: the humans counting into it (two or three) */
 void arcade_play_over(int demo);            /* after a game (the initials entry) or a demo */
 extern uint8_t arcade_demo;                     /* 1 while the demo plays (main.c: the sound muted by DEMO SOUNDS) */
 extern uint8_t snd_mute;                        /* main.c snd_command: nothing sent */

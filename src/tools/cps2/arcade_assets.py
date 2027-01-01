@@ -32,6 +32,7 @@ for d in ("../rom", "."):
 import hirom  # noqa: E402
 import ff3_unpack  # noqa: E402
 import cps_gfx as G  # noqa: E402
+import player_cloth  # noqa: E402
 
 PORTRAIT = {1: 0xEF9BD9, 2: 0xEFA9B2, 3: 0xEDC226, 4: 0xEF415A}
 # the title's "3" (x, y, tile, large) and the select card's frame (x, y, tile) as the SNES shows them (OAM; y is the
@@ -204,7 +205,8 @@ def build(rom):
     H.append(f"#define ARC_LOGO {img_logo}\n#define ARC_LOGO_X {lx}\n#define ARC_LOGO_Y {ly}")
     H.append(f"#define ARC_CAPCOM {img_capcom}\n#define ARC_CAPCOM_X {int(cols2[0]) + 64}\n#define ARC_CAPCOM_Y {int(hi[0])}")
 
-    # ---- the select (set 1: 0 the frame, 1 the picked frame, 2 the stamp, 3 the banner, 4-7 the portraits)
+    # ---- the select (set 1: 0 the frame, 1 the picked frame, 2 the stamp, 3 the banner, 4-7 the portraits, 8-15 the
+    # portraits' clothes in a second and a third copy's colours: player_cloth.py)
     sets.append(len(pals))
     sheet = unpack(rom, 0xEBF538)
     frame_pal = cps_words(rom_bytes(rom, 0xEDB969, 32))
@@ -237,6 +239,7 @@ def build(rom):
     for (x, y, n), side in zip(CARD_ARROWS, (0x26, 0x28)):   # with the arrows off, the plain sides there)
         sides.sprite(sheet, x - CARD_X0, 0, side, 16, 0)
     img_sides = sp.image(sides, 0)
+    img_sides_p = sp.image(sides, 1)
     stamp = Canvas(128, 24)
     for t in range(48):                                # (columns 0-9: the arrows and the frame's foot are after it)
         if t % 16 < 10:
@@ -244,7 +247,7 @@ def build(rom):
     cols = np.nonzero(stamp.pen.any(axis=0))[0]
     stamp = stamp.crop(0, 0, int(cols[-1]) + 1, 24)
     img_stamp = sp.image(stamp, 2)
-    portraits = []
+    portraits, clothed = [], []
     for cid in range(1, 5):
         blk = unpack(rom, PORTRAIT[cid])
         cv = Canvas(96, 128)
@@ -253,16 +256,30 @@ def build(rom):
                 cv.put_tile(c * 8, r * 8, tile4(blk, r * 16 + c), 0 if r < 14 else 1)
         cv.pal = np.where(cv.pal == 0, 3 + cid, 3).astype(np.uint8)
         portraits.append(sp.image(cv, 0))
+        clothed.append(cv)
+    # a second and a third copy's portrait: the clothes' pixels in tiles and palettes of their own
+    copies = []
+    for cid in range(1, 5):
+        px, pal = player_cloth.card_pixels(rom, cid)
+        on = player_cloth.cloth("card", cid, px)
+        for v, words in enumerate(player_cloth.recoloured("card", cid, pal)):
+            cv = clothed[cid - 1].crop(0, 0, 96, 128)
+            for x, y in on:
+                cv.pal[y, x] = len(pals) - sets[1]
+            pals.append(cps_words(b"".join(w.to_bytes(2, "little") for w in words)))
+            copies.append(sp.image(cv, 0))
     H.append(f"#define ARC_FRAME {img_frame[0]}   /* + 0 1PLAYER, 1 2PLAYER, 2 PLAYER, 3 COM (ARC_FRAME_COM) */\n"
              f"#define ARC_FRAME_COM 3\n"
              f"#define ARC_FRAME_PICKED {img_frame_p[0]}\n#define ARC_DIGIT_DX {CARD_DIGIT[0] - CARD_X0 + 4}"
              f"\n#define ARC_DIGIT_DY {CARD_DIGIT[1] + 1 - CARD_Y0 + 4}")
     H.append(f"#define ARC_ARROWS {img_arrows}\n#define ARC_ARROWS_DX 0\n#define ARC_ARROWS_DY {CARD_ARROWS[0][1] + 1 - CARD_Y0}"
-             f"\n#define ARC_SIDES {img_sides}   /* the frame's sides where the arrows are, without them */")
+             f"\n#define ARC_SIDES {img_sides}   /* the frame's sides where the arrows are, without them */"
+             f"\n#define ARC_SIDES_PICKED {img_sides_p}   /* (the picked frame's) */")
     H.append(f"#define ARC_SELECTED {img_stamp}\n#define ARC_SELECTED_DX {(112 - stamp.pen.shape[1]) // 2}"
              f"\n#define ARC_SELECTED_DY 64")
     H.append(f"#define ARC_PORTRAIT {portraits[0]}   /* + id - 1 */\n#define ARC_PORTRAIT_DX {PORTRAIT_AT[0] - CARD_X0}"
              f"\n#define ARC_PORTRAIT_DY {PORTRAIT_AT[1] - CARD_Y0}")
+    H.append(f"#define ARC_PORTRAIT_COPY {copies[0]}   /* + 2 (id - 1) + v - 1: a copy's, its clothes in set v */")
     H.append(f"#define ARC_SET_TITLE 0\n#define ARC_SET_SELECT 1\n#define ARC_PALS {len(pals)}")
     H.append(f"#define ARC_IMGS {len(sp.imgs)}")
     H.append("extern const uint16_t arc_img[ARC_IMGS + 1];   /* each image's first piece */")

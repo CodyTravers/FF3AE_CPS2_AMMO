@@ -1,8 +1,9 @@
 /* The arcade shell on CPS-2 (M4, docs/m4.md): FF2AE's coin-op shell (ff2-arcade-cps1 game/arcade/shell.c,
  * test_menu.c and its sandbox's screens) around FF3's engine, with FF3's own art where FF2AE used FF2's
  * (tools/cps2/arcade_assets.py: the title's logo, the select's cards) and FF3's own rules where the SNES game has
- * them (four characters in its order, no two players on one character, its in-game joins and continues in the HUD
- * by the engine's own code).
+ * them (four characters in its order, its in-game joins and continues in the HUD by the engine's own code). Two or
+ * three players may be on one character (this port's rule, not the SNES's: each later copy in its own
+ * colours, main.c dup_variants; docs/m4.md "Duplicates").
  *
  *   power-on   the settings (FF2AE's DIP sheet) and the score table from the board's EEPROM; FF2AE's notice
  *   attract    the title (FF3's logo widened 3/2 as FF2AE's, ARCADE EDITION, INSERT COIN / PUSH START / FREE PLAY
@@ -10,8 +11,9 @@
  *              bot, game/cps2/bot.c, plays stage 1 with 2 or 3 players by the cabinet), the score table 8 s; a coin
  *              leaves the demo or the table for the title; Start with a credit the select; the test switch the menu
  *   select     FF2AE's full screen in FF3's art: a card per player (FF3's 1PLAYER / 2PLAYER cards, 1:1), Left /
- *              Right in the SNES's order (Guy, Dean, Lucia, Haggar), Start or button 1 takes it (not a character
- *              another player has taken: FF3's SELECTED), others may join with a credit, a 15 s clock
+ *              Right in the SNES's order (Guy, Dean, Lucia, Haggar), Start or button 1 takes it (any character, one
+ *              another player has taken too: a later copy in its own colours), others may join with a credit, a 15 s
+ *              clock
  *   in play    coins and credits (the engine's $1F58 is the shell's count: kept at least 1, Start held back while
  *              there is none), the engine's own joins and continues in the HUD, the players' best scores
  *   continue   nobody left in play: FF2AE's continue in place: the screen over the area as the last life left it,
@@ -40,6 +42,8 @@
 #include "bot.h"
 #include "../engine/mem.h"
 #include "../engine/p3.h"
+#include "../engine/flow.h"
+#include "../engine/hud.h"
 #include "../arcade/dips.h"
 #include "../arcade/coin.h"
 #include "../arcade/scores.h"
@@ -235,12 +239,6 @@ static void bcd_text(char *b, uint32_t v, int digits, int lead)   /* BCD to text
 }
 static void dec2(char *b, unsigned v) { b[0] = (char)(v >= 10 ? '0' + v / 10 : ' '); b[1] = (char)('0' + v % 10); b[2] = 0; }
 /* the HUD font's big digits (2 x 2 tiles: 0-7 from $80, 8-9 from $A0) */
-static void big_digit(int col, int row, unsigned d, int p)
-{
-	unsigned t = d < 8 ? 0x80 + 2 * d : 0xa0 + 2 * (d - 8);
-	put(col, row, S1_BG3 + t, (unsigned)(8 + p)); put(col + 1, row, S1_BG3 + t + 1, (unsigned)(8 + p));
-	put(col, row + 1, S1_BG3 + t + 16, (unsigned)(8 + p)); put(col + 1, row + 1, S1_BG3 + t + 17, (unsigned)(8 + p));
-}
 
 static uint16_t cps_colour(unsigned w)                  /* SNES BGR555 -> CPS-2 (brightness F, 4 bits a channel) */
 {
@@ -554,35 +552,45 @@ static int intro_screen(void)                           /* ATT_TITLE (its end, a
 static const uint8_t sel_order[4] = { 1, 4, 3, 2 };
 static const uint8_t sel_start[3] = { 0, 3, 2 };
 #define SELECT_TIME 15                                  /* FF2AE's clock */
-#define CONT_FROM 9                                     /* FF3's continue count (its HUD's: 9 to 0) */
-#define CONT_SELECT 5                                   /* FF2AE: a continue's pick counts 5 to 0 */
-struct pick { uint8_t in, done, cur, chr, com, pad; };  /* a player's card: joined, picked, cursor, the id; com: a CPU
-                                                         * partner's card (the SNES's COM card), picked by player 1
-                                                         * (pad: an even size, the copies' word moves stay even) */
+struct pick { uint8_t in, done, cur, chr, com, var; };  /* a player's card: joined, picked, cursor, the id; com: a CPU
+                                                         * partner's card (the SNES's COM card), picked by player 1;
+                                                         * var: its colours (main.c dup_seed: 0 the SNES's, 1 and 2 a
+                                                         * second and third copy's: pick_variant) */
 /* a card's column: 2 players at the SNES's two places (centred in 384), 3 at thirds */
 static int card_x(unsigned k, unsigned np)
 {
 	return np == 3 ? 10 + 128 * (int)k : 74 + 120 * (int)k;
 }
 #define CARD_Y 32
-static int taken_by_other(const struct pick *p, unsigned np, unsigned k, unsigned id)
+/* the colours of card k on id, shown while choosing and kept by the pick: the lowest set no picked copy of id has
+ * (FF2AE's select_variant) nor a lower seat's card on id still choosing, so no two cards ever look alike and a pick
+ * is what its card showed */
+static unsigned pick_variant(const struct pick *p, unsigned np, unsigned k, unsigned id)
 {
-	for (unsigned j = 0; j < np; j++) if (j != k && p[j].in && p[j].done && p[j].chr == id) return 1;
-	return 0;
+	unsigned used = 0;
+	for (unsigned j = 0; j < np; j++) {
+		if (j == k || !p[j].in) continue;
+		if (p[j].done) { if (p[j].chr == id) used |= 1u << p[j].var; }
+		else if (j < k && sel_order[p[j].cur] == id) used |= 1u << pick_variant(p, np, j, id);
+	}
+	unsigned v = 0;
+	while (v < 2 && (used >> v & 1)) v++;
+	return v;
 }
-/* a card: the frame (yellow, blue when picked), the label, the portrait, the name, SELECTED over a taken one, the
- * arrows while choosing (blinking) */
+/* a card: the frame (yellow, blue when picked), the label, the portrait, the name, the arrows while choosing
+ * (blinking). (FF3's SELECTED! over a character another player has is not drawn: duplicates are allowed) */
 static void card(unsigned k, unsigned np, const struct pick *p, int arrows)
 {
 	int x = card_x(k, np);
 #ifdef ARC_IMGS
 	unsigned id = sel_order[p[k].cur];
-	/* (the list's last entry on top: the portrait, the stamp and arrows, the frame) */
-	art(ARC_PORTRAIT + id - 1, x + ARC_PORTRAIT_DX, CARD_Y + ARC_PORTRAIT_DY);
-	if (!p[k].done && taken_by_other(p, np, k, id)) art(ARC_SELECTED, x + ARC_SELECTED_DX, CARD_Y + ARC_SELECTED_DY);
+	/* (the list's last entry on top: the portrait, the stamp and arrows, the frame). The portrait in the colours the
+	 * pick has, or gets if taken now (player_cloth.py: a copy's clothes) */
+	unsigned v = p[k].done ? p[k].var : pick_variant(p, np, k, id);
+	art(v ? ARC_PORTRAIT_COPY + 2 * (id - 1) + v - 1 : ARC_PORTRAIT + id - 1, x + ARC_PORTRAIT_DX, CARD_Y + ARC_PORTRAIT_DY);
 	if (arrows && !p[k].done) art(ARC_ARROWS, x + ARC_ARROWS_DX, CARD_Y + ARC_ARROWS_DY);
 #ifdef ARC_SIDES
-	else art(ARC_SIDES, x + ARC_ARROWS_DX, CARD_Y + ARC_ARROWS_DY);   /* (the arrows' tiles hold the frame's sides:
+	else art(p[k].done ? ARC_SIDES_PICKED : ARC_SIDES, x + ARC_ARROWS_DX, CARD_Y + ARC_ARROWS_DY);   /* (the arrows' tiles hold the frame's sides:
 	                                                     * without them the frame had two black gaps) */
 #endif
 #ifdef ARC_FRAME_COM
@@ -634,19 +642,21 @@ static void pick_move(struct pick *p, unsigned np, unsigned k, int d)   /* the c
 	(void)np;
 	p[k].cur = (uint8_t)((p[k].cur + (unsigned)d) & 3);
 }
-static int pick_take(struct pick *p, unsigned np, unsigned k)           /* 1: taken (not another's) */
+static int pick_take(struct pick *p, unsigned np, unsigned k)           /* 1: taken (any character) */
 {
 	unsigned id = sel_order[p[k].cur];
-	if (taken_by_other(p, np, k, id)) return 0;
+	p[k].var = (uint8_t)pick_variant(p, np, k, id);
 	p[k].done = 1; p[k].chr = (uint8_t)id;
 	return 1;
 }
-static void pick_force(struct pick *p, unsigned np, unsigned k)         /* time out: the shown one, else the next free */
+static void pick_force(struct pick *p, unsigned np, unsigned k)         /* time out: the shown one */
 {
-	for (int g = 0; g < 4 && !pick_take(p, np, k); g++) pick_move(p, np, k, 1);
+	pick_take(p, np, k);
 }
 #define sel ((struct pick *)&ram[0x2000])               /* (screen time: the engine's RAM is free) */
 static uint8_t sel_join[3];                             /* who joined the game (for arcade_players) */
+static uint8_t sel_var[3];                              /* their colours (pick_variant) */
+void dup_seed(const uint8_t chr[3], const uint8_t var[3]);   /* main.c: the seats' colours at a game's start */
 static void select_screen(void)
 {
 	unsigned np = cab_players;
@@ -662,7 +672,7 @@ static void select_screen(void)
 	art_palettes(ARC_SET_SELECT);
 	SCREEN_ID = SCR_SELECT;
 	snd_command(0x04, 0);
-	for (unsigned k = 0; k < 3; k++) { sel[k].in = sel[k].done = sel[k].com = 0; sel[k].cur = sel_start[k]; sel[k].chr = 0; }
+	for (unsigned k = 0; k < 3; k++) { sel[k].in = sel[k].done = sel[k].com = sel[k].var = 0; sel[k].cur = sel_start[k]; sel[k].chr = 0; }
 	for (unsigned k = 0; k < np; k++)                   /* who pressed Start on the title (paid here) */
 		if (((sys >> (8 + k) & 1) || (sel_start_also >> k & 1)) && coins_pay(&coin, &dip, coins_start_cost(&dip))) sel[k].in = 1;
 	sel_start_also = 0;
@@ -732,7 +742,10 @@ static void select_screen(void)
 		for (unsigned k = 0; k < 3; k++) shown[k] = sel[k];
 		frame_end();
 	}
-	for (unsigned k = 0; k < 3; k++) sel_join[k] = (uint8_t)(sel[k].in ? sel[k].chr | (sel[k].com ? 0x80 : 0) : 0);
+	for (unsigned k = 0; k < 3; k++) {
+		sel_join[k] = (uint8_t)(sel[k].in ? sel[k].chr | (sel[k].com ? 0x80 : 0) : 0);
+		sel_var[k] = sel[k].in ? sel[k].var : 0;
+	}
 	frame_begin();                                      /* the cards off (an empty list) and the texts with them */
 	frame_end();
 	scene_frame_wait();
@@ -741,6 +754,7 @@ static void select_screen(void)
 
 /* ---------------------------------------------------------------- the players into the engine's options */
 static uint8_t demo_n;                                  /* demos played (their characters turn) */
+static void cont_reset(void);
 void arcade_players(void)
 {
 	/* as the SNES's shell leaves them: $1F15 / $1F16 the characters (0: not in), $1F10 who plays (0 P1, 5 P2, 1
@@ -777,12 +791,19 @@ void arcade_players(void)
 	w8(0x1f74, 0); w8(0x1f75, 0);
 	modes_seen = 0;
 	for (int k = 0; k < 3; k++) { best[k] = 0; best_look[k] = sel_join[k] & 0x80 ? 0 : sel_join[k]; }
+	for (unsigned i = 0; i < 5; i++) w8(P2_JOIN + i, 0);
+	w8(JOIN_APART, 1);                                  /* (P1 and P2 may count or pick at once: their counters apart) */
+	w8(DUP_OK, 1);                                      /* (the HUD's select: any character, one in play too) */
+	uint8_t chr[3] = { (uint8_t)c1, (uint8_t)(c2 ? c2 : 0), (uint8_t)c3 };
+	dup_seed(chr, sel_var);                             /* (the copies' colours as their cards showed) */
+	cont_reset();
 }
 static void demo_players(void)                          /* the demo: 2 players (3 on a 3-player cabinet), in turns */
 {
 	static const uint8_t pairs[4][3] = { { 1, 2, 3 }, { 3, 4, 1 }, { 4, 1, 2 }, { 2, 3, 4 } };
 	const uint8_t *c = pairs[demo_n++ & 3];
 	sel_join[0] = c[0]; sel_join[1] = c[1]; sel_join[2] = cab_players == 3 ? c[2] : 0;
+	sel_var[0] = sel_var[1] = sel_var[2] = 0;
 }
 
 /* ---------------------------------------------------------------- the test menu (FF2AE's) */
@@ -842,7 +863,7 @@ static int logic_task(unsigned o)
 	}
 	return -1;
 }
-static void over_screen(void);
+static void snes_over(void);
 /* ---------------------------------------------------------------- the CPU partners (docs/partner.md)
  * The SNES's AUTO 2P PLAY ($1F10 = 2): P2's slot is played by the enemies' AI (+00 bit 2, its level +9D); the arcade
  * option puts P2 (and P3, the same AI: p3.h's P3_CPU) there for a human P1, picked on the select (the COM cards). The
@@ -853,7 +874,7 @@ static void over_screen(void);
  *    no CONTINUE? box (main.c keeps its HUD box as it was until it is back: bg3_cpu_mark);
  *  - a human takes a COM's seat with a credit and that seat's Start: at the COM's first free moment (on its feet, not
  *    held, holding or hit, no event) the slot goes to the engine's own in-game select in its HUD box (Left / Right
- *    through $0459, the count that picks by itself, not a character in play), starting on the COM's character; the
+ *    through $0459, the count that picks by itself, any character: DUP_OK), starting on the COM's character; the
  *    credit (a join's) is taken at the Start, so nothing else can spend it, and the engine's confirm puts the human in
  *    with 5 lives and full health, their score from 0, where the COM stood; a select broken off (an event) gives the
  *    credit and the seat back (to the COM);
@@ -900,7 +921,7 @@ static int partners_frame(uint16_t pads[3])
 				w16(CPU_POS + 4 * (k - 1), r16(o + 0x34)); w16(CPU_POS + 4 * (k - 1) + 2, r16(o + 0x36));
 				w8(CPU_POS + 8 + (k - 1), r8(0x1f03));
 				unsigned c = r8(o + 0x01) & 0x3f;       /* (the select steps on from the one before the COM's) */
-				w8(k == 2 ? P3_JOIN + 4 : 0x0459, ((c - 2) & 3) + 1);
+				w8(k == 2 ? P3_JOIN + 4 : k == 1 && r8(JOIN_APART) ? P2_JOIN + 4 : 0x0459, ((c - 2) & 3) + 1);
 				w8(o, 0); w8(o + 0x92, 2);
 				w8(o + 0x18, 0); w8(o + 0x19, 0); w8(o + 0x1a, 0); w8(o + 0x1b, 0);
 				humans++;
@@ -956,7 +977,7 @@ static int join_quiet(unsigned j, const uint16_t pads[3])
 	int b = logic_task(o);
 	if (b < 0) return 1;
 	uint32_t pc = r16((unsigned)b) | (uint32_t)r8((unsigned)b + 2) << 16;
-	unsigned jb = j == 2 ? P3_JOIN : 0x0455;
+	unsigned jb = j == 2 ? P3_JOIN : j == 1 && r8(JOIN_APART) ? P2_JOIN : 0x0455;
 	unsigned p = pads[j] & ~(j == 0 ? r16(0x1e5a) : j == 1 ? r16(0x1e5c) : r16(P3_PADS)), c;
 	if ((r8(r16(o + 0x9b)) & 0x08) || r8(0x0424) || r8(0x0426)) c = 6;
 	else if (r8(0x0400) & 1) c = 0;
@@ -978,6 +999,8 @@ static void drop_frame(uint16_t pads[3])
 		unsigned o = slot_of[k];
 		if (slot_live(k)) {
 			if (drop_cont[k] == 2) cpu_in(k);            /* a CPU partner back in its seat (partners_frame) */
+			w8(o + 0x8e, 0);                            /* (its name and portrait drawn again, at once by
+			                                             * arcade_game_frame's hud_name_now) */
 			drop_chr[k] = 0; drop_wait = 2; continue;
 		}
 		int b = logic_task(o);
@@ -1008,7 +1031,7 @@ static void drop_frame(uint16_t pads[3])
 			modes_seen = (uint16_t)((modes_seen & ~(15u << (4 * k))) | 2u << (4 * k));
 		}
 		w16(b, 0x6b8d); w8(b + 2, 0xc0);
-		if (k == 2) w8(P3_JOIN + 4, drop_chr[k]); else w8(0x0459, drop_chr[k]);
+		w8(k == 2 ? P3_JOIN + 4 : k == 1 && r8(JOIN_APART) ? P2_JOIN + 4 : 0x0459, drop_chr[k]);
 		w8(0x1f58, 9);                                  /* (paid on the screen: the engine's spending not counted) */
 		f58_wrote = 9;
 		f58_skip = 1;
@@ -1042,8 +1065,7 @@ int arcade_game_frame(unsigned in0, unsigned in1, unsigned in2, uint16_t pads[3]
 	SCREEN_ID = SCR_GAME;
 	if (cab_players < 3) pads[2] = 0;                   /* (a CPU P3 on a 2-player cabinet: no P3 controls) */
 	if (r8(CPU_SEATS) && partners_frame(pads)) {        /* no human left: the COMs stop with the game (the ruling) */
-		snd_command(0x04, 0);
-		over_screen();
+		snes_over();
 		return 1;
 	}
 	/* credits: the engine spent some ($1F58 down: a join or a continue in the HUD) */
@@ -1070,6 +1092,10 @@ int arcade_game_frame(unsigned in0, unsigned in1, unsigned in2, uint16_t pads[3]
 #endif
 	w8(0x1f58, f58_wrote);
 	drop_frame(pads);
+	for (unsigned k = 0; k < 3; k++) {                  /* (a new character's name in its box: hud.c hud_name_now) */
+		unsigned o = slot_of[k];
+		if (slot_live(k) && (r8(o + 0x01) & 0x3f) && r8(o + 0x8e) != r8(o + 0x01)) { hud_name_now(o); break; }
+	}
 	/* every 4th frame (the frame's time; a pick lasts longer, a score only grows while its player plays): */
 	static uint8_t tick;
 	if (++tick & 3) { CREDITS_SHOWN = coin.credits; return 0; }
@@ -1091,156 +1117,313 @@ int arcade_game_frame(unsigned in0, unsigned in1, unsigned in2, uint16_t pads[3]
 	return 0;
 }
 
-/* ---------------------------------------------------------------- the continue in place */
-static void over_screen(void)
+/* ---------------------------------------------------------------- the continue (docs/m4.md "The continue")
+ * The SNES's own continue screen (its shell's, $1F00 = $10: game/shell/shell_cont.c, shown by scene.c as the
+ * cutscenes are) for a game with one human in it (alone or with CPU partners): when that human's last life goes
+ * (the engine's count begins, +92 = 1) the screen comes at once, over the play (work RAM kept across it in GFX RAM
+ * and put back: who continues drops back in where they fell, drop_frame); at an area's end (flow_next's continue) it
+ * comes before the next area, which whoever continued starts. Two or three humans in the game when a last life goes:
+ * no screen, the engine's CONTINUE? count in that player's HUD box (latched then: cont_scr). The arcade's parts:
+ *  - the credits are the coins: the screen's CREDIT nn ($1F58) is the cabinet's, written back each frame (a coin
+ *    on the screen too); the shell's Start pays one ($1F58 down: one coin's credit taken), so a continue costs 1
+ *    credit whatever 2 CREDITS TO START says; with no credit the seat's PRESS START reads INSERT COIN (steady, as
+ *    the SNES's PRESS START) and its Start is held back (the SNES's step $25 would go on to PLAYER SELECT unpaid);
+ *    FREE PLAY: FREE PLAY where CREDIT nn is, Start always;
+ *  - the seat: the SNES's seat 1 for P1 or P3, seat 2 for P2 (its pad the player's);
+ *  - an idle player may join on the screen with a credit (its start cost): in after the screen at the camera, the
+ *    character its select would start on; then nobody's count running out ends the screen there, no GAME OVER;
+ *  - GAME OVER is the SNES's (the crush, the white, GAME OVER on grey to black; or, with no continue to offer:
+ *    ALLOW CONTINUE OFF, a game over with nobody counting, the shell's own no-credit GAME OVER, $EC:AAB1), then
+ *    FF2AE's initials entry and table;
+ *  - ALLOW CONTINUE OFF: no continue of any kind for a human (no screen, no HUD count: the seat to PRESS START at
+ *    once); the CPU partners keep their own. */
+#define CONT_SAVE ((volatile uint32_t *)0x920000)   /* (GFX RAM past what the game and the scenes use: 32 KB) */
+void scene_continue(unsigned (*joy)(int pad), int (*vblank)(void), void (*after)(void));   /* scene.c */
+void scene_bg3_text(unsigned v, const char *t, unsigned p);
+unsigned cont_variant(unsigned chr);
+void screen_after_inplace(void);                         /* main.c: the play's screen again, as it was */
+static uint8_t cont_m[3], cont_scr[3];                  /* per player: its +92 last frame; its count's screen latch */
+static uint8_t cont_hud_next, cont_chr_next[3];         /* (two or three humans out as an area ended: who counts in
+                                                         * the next area's HUD, their characters) */
+static uint8_t ct_k, ct_seat, ct_cr, ct_w, ct_first, ct_line, ct_left, ct_join[3];   /* (ct_cr: the credits shown;
+                                                         * ct_w: $1F58 as written last; ct_first: the real count
+                                                         * not yet written) */
+static uint8_t cont_keep[3];                            /* per player: its character as its count began (a stage's
+                                                         * end clears the slot's +01 with its join's task) */
+static uint16_t ct_pads[3];
+static int human_seat(unsigned k) { return (k < 2 || p3_game()) && !cpu_seat(k); }
+/* the humans in the game now: in play, counting (+92 1), picking (2, 3: the select or its wait) or dropping in */
+static unsigned humans_now(void)
 {
-	screen_black();
-	SCREEN_ID = SCR_OVER;
-	tbigc(12, "GAME OVER");
-	for (int t = 0; t < 180; t++) { frame_begin(); frame_end(); }
-}
-/* the screen: per player its column: a player counting (out of lives, +92 = 1: the engine's continue) CONTINUE and
- * the count, its card; Start or a button with a credit: the pick (its card, 5 s); an idle player may join with a
- * credit too. 1 when someone picked: their drop-ins are set (drop_chr) */
-static int continue_screen(int restart)
-{
-	unsigned np = p3_game() && cab_players == 3 ? 3 : 2;   /* (a CPU P3 on a 2-player cabinet: no column, nobody to
-	                                                     * answer it; it does not go on, as the SNES's partner) */
-	struct pick p[3];
-	uint8_t count[3], counting[3], picking[3];
-	int any_count = 0;
+	unsigned n = 0;
 	for (unsigned k = 0; k < 3; k++) {
-		unsigned o = slot_of[k];
-		unsigned m = k < np ? r8(o + 0x92) & 0x0f : 0;
-		counting[k] = k < np && (restart ? (k == 0 ? r8(0x1f15) : k == 1 ? r8(0x1f16) : r8(P3_CHAR)) != 0 : m == 1)
-			&& !cpu_seat(k);                           /* (a COM continues by itself: no count of its own) */
-		p[k].in = 0; p[k].done = 0; p[k].chr = 0; p[k].com = 0; picking[k] = 0; count[k] = CONT_FROM;
-		unsigned id = r8(o + 0x01) & 0x3f;
-		if (restart) id = k == 0 ? r8(0x1f15) : k == 1 ? r8(0x1f16) : r8(P3_CHAR);
-		p[k].cur = sel_start[k];
-		for (unsigned c = 0; c < 4; c++) if (sel_order[c] == id) p[k].cur = (uint8_t)c;
-		any_count |= counting[k];
+		if (!human_seat(k) || (r8(CPU_TAKE) >> k & 1)) { if (r8(CPU_TAKE) >> k & 1) n++; continue; }
+		unsigned m = r8(slot_of[k] + 0x92) & 0x0f;
+		if (slot_live(k) || drop_chr[k] || ((m == 1 || m == 2 || m == 3) && logic_task(slot_of[k]) >= 0)) n++;
 	}
-	if (!any_count || !dip.allow_continue) return 0;
-	snd_command(0x04, 0);                               /* the music off ($0195) */
-	screen_black();
-	art_palettes(ARC_SET_SELECT);
-	SCREEN_ID = SCR_CONTINUE;
-	int tick = 61, ended = 0, key = -1;
-	while (!ended) {
-		frame_begin();
-		for (unsigned k = 0; k < np; k++) {
-			if (!(counting[k] || p[k].in)) continue;
-#ifdef ARC_IMGS
-			p[k].in = 1;
-			card(k, np, p, picking[k] && (blink_t & 16));
-			card_text(k, np, p);
-			if (!picking[k] && !p[k].done) p[k].in = 0;
-#endif
-		}
-		frame_end();
-		blink_t++;
-		/* the counts: a second each (the first a frame longer, FF2AE's) */
-		int sec = --tick == 0;
-		if (sec) tick = 60;
-		for (unsigned k = 0; k < np; k++) {
-			if (p[k].done) continue;
-			int go = START_NEW(k) || PRESSED(k, 0x30);
-			if (picking[k]) {                            /* the pick: Left / Right, Start or button 1 */
-				if (PRESSED(k, 0x01)) pick_move(p, np, k, 1);
-				else if (PRESSED(k, 0x02)) pick_move(p, np, k, 3);
-				p[k].in = 1;
-				if ((START_NEW(k) || PRESSED(k, 0x10)) && pick_take(p, np, k)) { drop_cont[k] = counting[k] && !cpu_seat(k); continue; }
-				if (sec && !count[k]--) { pick_force(p, np, k); drop_cont[k] = counting[k] && !cpu_seat(k); }
-				continue;
-			}
-			if (go && coins_pay(&coin, &dip, counting[k] ? 1 : coins_start_cost(&dip))) {
-				picking[k] = 1; count[k] = CONT_SELECT; p[k].in = 1;
-				column_msg(k, np, 0);                   /* (an idle column's coin message off its card) */
-				continue;
-			}
-			if (counting[k] && sec) { if (count[k]) count[k]--; else counting[k] = 0; }
-		}
-		/* the screen ends at a pick (the others count on in the HUD), or when nobody counts or picks; at an area's
-		 * end (restart: no HUD count after it, the area starts again) only when every count has run out or picked,
-		 * as FF2AE's counts, one per player */
-		int picked = 0, busy = 0, left = 0;
-		for (unsigned k = 0; k < np; k++) {
-			picked |= p[k].done; busy |= picking[k] && !p[k].done; left |= counting[k] && !p[k].done;
-		}
-		if (!busy && (restart ? !left : picked || !left)) ended = 1;
-		int kk = (int)(count[0] | count[1] << 4 | count[2] << 8) ^ (int)(counting[0] | counting[1] << 1 | counting[2] << 2
-			| picking[0] << 3 | picking[1] << 4 | picking[2] << 5) << 12 ^ coin.credits << 20 ^ (int)BLINK_ON() << 24;
-		if (kk != key) {
-			key = kk;
-			tbigc(1, "CONTINUE?");
-			for (unsigned k = 0; k < np; k++) {
-				int col = card_x(k, np) / 8;
-				blank_row(22, col, 14); blank_row(23, col, 14); blank_row(24, col, 14);
-				if (picking[k] && !p[k].done) { t3(col + 2, 22, "SELECT", 2); big_digit(col + 9, 22, count[k], 0); }
-				else if (counting[k] && !p[k].done) big_digit(col + 6, 22, count[k], 0);
-				else if (!p[k].done) column_msg(k, np, BLINK_ON());
-				if (!(counting[k] || picking[k] || p[k].done)) blank_row(12, col, 14);
-			}
-			credit_line(27);
-		}
-	}
-	int any = 0;
-	for (unsigned k = 0; k < np; k++) {
-		drop_chr[k] = p[k].done ? p[k].chr : 0;
-		drop_t[k] = 0;
-		any |= p[k].done;
-	}
-	for (int t = 0; any && t < 20; t++) {               /* the picks shown a moment */
-		frame_begin();
-		for (unsigned k = 0; k < np; k++) if (p[k].done) card(k, np, p, 0);
-		frame_end();
-	}
-	drop_wait = 0;
-	return any;
+	return n;
 }
-int arcade_dropping(void) { return drop_chr[0] | drop_chr[1] | drop_chr[2]; }
-int arcade_continue(void)
+static void cont_after(void);
+unsigned dup_show(unsigned k, unsigned chr);             /* main.c */
+unsigned cont_variant(unsigned chr) { return dup_show(ct_k, chr); }   /* (scene.c: the colours of the screen's player
+                                                         * as chr: their figure, PLAYER SELECT's face) */
+static int human_dropping(void)                         /* a human's (or a join's) drop-in under way: not a COM's */
 {
-	if (continue_screen(0)) {
-		SCREEN_ID = SCR_GAME; text_clear(); screen_after();
-		snd_command(0x01, CPS2_QRAM(0x17) & 0xff);         /* the stage's music again (the player's set, $C017: its
-		                                                     * item 1; the continue screen stopped it) */
-		return 1;
-	}
-	over_screen();
+	for (unsigned k = 0; k < 3; k++) if (drop_chr[k] && drop_cont[k] != 2) return 1;
 	return 0;
 }
-/* the SNES's continue at an area's end ($C0:01A7: who goes on from $1F15 / $1F16 / P3_IN, the area again) */
+static unsigned snes_word(unsigned k)                   /* player k's pad as the SNES's (Start $1000) */
+{
+	static const uint16_t bits[7] = { 0x0100, 0x0200, 0x0400, 0x0800, 0x4000, 0x8000, 0x0080 };
+	unsigned w = 0;
+	for (unsigned b = 0; b < 7; b++) if (pad[k] >> b & 1) w |= bits[b];
+	return w | (sys >> (8 + k) & 1 ? 0x1000 : 0);
+}
+static unsigned cont_joy(int p)                         /* the SNES's pad p: the seat's player's, Start if paid */
+{
+	if ((unsigned)p != ct_seat) return 0;
+	unsigned w = ct_pads[ct_k];
+	if (!dip.free_play && !coin.credits) w &= ~0x1000u;
+	return w;
+}
+static void cont_credit(void)                           /* CREDIT nn as the cabinet's (FREE PLAY in its place) */
+{
+	unsigned c = coin.credits > 99 ? 99 : coin.credits;
+	char b[3] = { (char)('0' + c / 10), (char)('0' + c % 10), 0 };
+	if (dip.free_play) scene_bg3_text(0x5b55, "FREE PLAY", 1);
+	else scene_bg3_text(0x5b5c, b, 1);
+	ct_cr = (uint8_t)coin.credits;
+	ct_w = (uint8_t)(dip.free_play ? 9 : c);
+	w8(0x1f58, ct_w);
+	ct_first = 0;
+}
+static int cont_vblank(void)                            /* each vertical blank: the coins, the pads, the joins */
+{
+	poll();
+	blink_t++;
+	for (unsigned k = 0; k < 3; k++) ct_pads[k] = (uint16_t)snes_word(k);
+	unsigned np = p3_game() && cab_players == 3 ? 3 : 2;
+	for (unsigned j = 0; j < np; j++) {                 /* (an idle player's paid Start: a join) */
+		if (j == ct_k || ct_join[j] || slot_live(j) || drop_chr[j] || (cpu_seat(j) && j != ct_k)) continue;
+		if (j == 2 && !p3_game()) continue;
+		unsigned m = r8(slot_of[j] + 0x92) & 0x0f;
+		if (m != 0 && m != 4) continue;
+		if (START_NEW(j) && coins_pay(&coin, &dip, coins_start_cost(&dip))) ct_join[j] = 1;
+	}
+	cont_after();
+	unsigned st = r16(0x0429);
+	if ((ct_join[0] | ct_join[1] | ct_join[2]) && st >= 0x29 && st <= 0x2c) { ct_left = 1; return 1; }
+	return 0;
+}
+static void cont_after(void)                            /* (each vertical blank) the credits and the seat's line */
+{
+	unsigned st = r16(0x0429);
+	if (st >= 0x29 && st <= 0x2c) SCREEN_ID = SCR_OVER; /* (the crush, GAME OVER) */
+	if (st < 0x25 || st > 0x27) return;                 /* (the count, PLAYER SELECT) */
+	if (!dip.free_play && r8(0x1f58) < ct_w && coin.credits) coin.credits--;   /* (the shell's Start paid one) */
+	if (ct_first || coin.credits != ct_cr || dip.free_play) cont_credit();
+	unsigned seat = ct_seat ? 0x0787 : 0x0785, cnt = ct_seat ? 0x0783 : 0x0781;
+	if ((r16(seat) & 0xc000) || !r16(cnt)) return;      /* (paid, or its count over: the shell's lines) */
+	unsigned want = dip.free_play || coin.credits ? 1 : 2;   /* PRESS START / INSERT COIN */
+	if (want != ct_line) {
+		ct_line = (uint8_t)want;
+		scene_bg3_text(ct_seat ? 0x5833 : 0x5823, want == 1 ? "PRESS START" : "INSERT COIN", 1);
+	}
+}
+/* the screen for player k (its character chr); 1: continued ($1F15 / $1F16: the character taken), 0: GAME OVER
+ * shown. over: the GAME OVER alone (no continue offered) */
+static int cont_screen(unsigned k, unsigned chr, int over)
+{
+	ct_k = (uint8_t)k; ct_seat = k == 1; ct_line = 1; ct_left = 0;
+	ct_join[0] = ct_join[1] = ct_join[2] = 0;
+	for (unsigned j = 0; j < 3; j++) ct_pads[j] = 0;
+	w8(0x1f15, over || ct_seat ? 0 : chr); w8(0x1f16, !over && ct_seat ? chr : 0);
+	unsigned c = coin.credits > 99 ? 99 : coin.credits;
+	w8(0x1f58, over ? 0 : dip.free_play ? 9 : c ? c : 1);   /* (0: the shell's GAME OVER at once; a screen with no
+	                                                         * credit enters with 1, written back after its set-up) */
+	ct_w = (uint8_t)r8(0x1f58);
+	ct_cr = (uint8_t)coin.credits;
+	ct_first = !over;                                   /* (cont_after writes the real count, INSERT COIN at once) */
+	SCREEN_ID = over ? SCR_OVER : SCR_CONTINUE;
+	scene_continue(cont_joy, cont_vblank, 0);
+	unsigned got = ct_seat ? r8(0x1f16) : r8(0x1f15);
+	if (r16(0x0429) >= 0x29) { SCREEN_ID = SCR_OVER; got = 0; }
+	w8(0x1f58, f58_wrote);                              /* (the credits paid here: the game's count of the engine's
+	                                                     * spending not to take them again) */
+	return !over && !ct_left && got ? (int)got : 0;
+}
+/* the joins made on the screen: their drop-ins (the character their select starts on; not a continue) */
+static void cont_joins(void)
+{
+	for (unsigned j = 0; j < 3; j++) {
+		if (!ct_join[j]) continue;
+		unsigned c = sel_join[j] & 0x3f;
+		drop_chr[j] = (uint8_t)(c ? c : sel_order[sel_start[j]]); drop_cont[j] = 0; drop_t[j] = 0;
+		if (!(sel_join[j] & 0x3f)) sel_join[j] = drop_chr[j];
+		ct_join[j] = 0;
+	}
+	drop_wait = 0;
+}
+/* the GAME OVER (the SNES's, its shell's no-credit path) */
+static void snes_over(void) { snd_command(0x04, 0); cont_screen(0, 0, 1); }
+/* in play, each frame after the engine's (main.c): 0 nothing; 1 the play goes on (nobody left / an area's end held:
+ * $0406 = $FF cleared, the area's end not taken this frame); 2 the continue screen was shown, the play goes on; -1
+ * the game is over (GAME OVER shown) */
+int arcade_play_check(int area_over)
+{
+	unsigned nob = area_over && r8(0x0406) == 0xff;
+	int r = 0;
+	for (unsigned k = 0; k < 3; k++) {                   /* (a human's count beginning: the screen or the HUD's) */
+		if (k == 2 && !p3_game()) continue;
+		unsigned o = slot_of[k], m = slot_live(k) ? 0 : r8(o + 0x92) & 0x0f;
+		if (m == 1 && cont_m[k] != 1 && human_seat(k)) {
+			cont_scr[k] = humans_now() == 1;
+			cont_keep[k] = (uint8_t)(r8(o + 0x01) & 0x3f ? r8(o + 0x01) & 0x3f : sel_join[k] & 0x3f);
+		}
+		if (m == 1 && human_seat(k) && !dip.allow_continue) {   /* (ALLOW CONTINUE OFF: the count over at its next
+			                                                     * tick, held each frame: the join's own set-up of
+			                                                     * the count comes after the frame it began) */
+			unsigned jb = k == 2 ? P3_JOIN : k == 1 && r8(JOIN_APART) ? P2_JOIN : 0x0455;
+			w8(jb, 1); w8(jb + 2, 0);
+			cont_scr[k] = 0;
+		}
+		cont_m[k] = (uint8_t)m;
+		if (m == 1 && cont_scr[k] && human_seat(k) && !drop_chr[k] && dip.allow_continue && !(r8(0x041b) & 0x40)) {
+			/* (not while the stage ends, $041B bit 6: the join's task ends there, the count with it; the area's end
+			 * offers the screen: arcade_continue_restart, the character kept) */
+			cont_scr[k] = 0;
+			unsigned set = CPS2_QRAM(0x17) & 0xff;
+			for (unsigned i = 0; i < RAM_SIZE / 4; i++) CONT_SAVE[i] = ((const uint32_t *)ram)[i];
+			int got = cont_screen(k, r8(o + 0x01) & 0x3f ? r8(o + 0x01) & 0x3f : sel_join[k] & 0x3f, 0);
+			for (unsigned i = 0; i < RAM_SIZE / 4; i++) ((uint32_t *)ram)[i] = CONT_SAVE[i];
+			cont_m[k] = 1;
+			if (got) { drop_chr[k] = (uint8_t)got; drop_cont[k] = 1; drop_t[k] = 0; drop_wait = 0; }
+			else {                                      /* (not taken: its count over, PRESS START) */
+				unsigned jb = k == 2 ? P3_JOIN : k == 1 && r8(JOIN_APART) ? P2_JOIN : 0x0455;
+				w8(jb, 1); w8(jb + 2, 0);
+			}
+			cont_joins();
+			if (!got && !human_dropping() && humans_now() <= 1) return -1;   /* (the GAME OVER shown: the COMs
+			                                                     * stop with the game) */
+			SCREEN_ID = SCR_GAME;
+			screen_after_inplace();
+			snd_command(0x01, set);                     /* (the stage's music again: the screen played its own) */
+			r = 2;
+		}
+	}
+	if (nob) {                                          /* nobody in play ($C0:12F7): the HUD's counts and picks
+		                                                 * go on; none left: the game is over */
+		if (humans_now()) return r | 1;
+		if (r8(0x041b) & 0x40)                          /* (out as the stage ends: the join's task gone, its count
+			                                         * with it; the area's end offers the screen, the character
+			                                         * kept: arcade_continue_restart) */
+			for (unsigned k = 0; k < 3; k++)
+				if (human_seat(k) && cont_m[k] >= 1 && cont_m[k] <= 3 && cont_keep[k]) return r;
+		snes_over();
+		return -1;
+	}
+	if (area_over && !r8(CPU_SEATS)) {                  /* an area's end with no human in play but counting ones:
+		                                                 * held until one is in or none is left */
+		unsigned live = 0;
+		for (unsigned k = 0; k < 3; k++) if (human_seat(k) && slot_live(k)) live++;
+		if (!live && humans_now()) return r | 1;
+	}
+	return r;
+}
+int arcade_dropping(void) { return drop_chr[0] | drop_chr[1] | drop_chr[2]; }
+/* an area's end with nobody playing on (flow_next's continue: the last lives lost as the area ends). One human (and
+ * the CPU partners): the screen, whoever continued in with 5 lives (continue_apply: the score's last digit + 1)
+ * into the next area with the COMs; two or three humans: the next area with each of them counting in their HUD
+ * box. Returns the next step (flow_next again), FLOW_CONTINUE when the game is over */
 int continue_apply(void);
 int arcade_continue_restart(void)
 {
-	int on = continue_screen(1), drop_p1 = drop_chr[0] != 0;
-	if (on) {
-		w8(0x1f15, drop_chr[0]); w8(0x1f16, drop_chr[1]);
+	unsigned who[3], n = 0, next = r8(0x0406);         /* (the next area: the shell's own variables take $0406, its
+	                                                     * BG2 x scroll; put back for flow_next after the screen) */
+	unsigned paid[3];                                   /* (a human's paid drop-in under way: into the next area) */
+	for (unsigned k = 0; k < 3; k++) {
+		unsigned c = k == 0 ? r8(0x1f15) : k == 1 ? r8(0x1f16) : p3_game() ? r8(P3_CHAR) : 0;
+		if (!c && cont_m[k] >= 1 && cont_m[k] <= 3) c = cont_keep[k];   /* (out at a stage's end: kept) */
+		paid[k] = human_seat(k) && drop_chr[k] && drop_cont[k] != 2 ? drop_chr[k] : 0;
+		who[k] = human_seat(k) && c && !paid[k] ? c : 0;
+		if (who[k] || paid[k]) n++;
+	}
+	if (n >= 2) {                                       /* two or three humans: the HUD's counts in the next area */
+		cont_hud_next = (uint8_t)((who[0] ? 1 : 0) | (who[1] ? 2 : 0) | (who[2] ? 4 : 0));
+		for (unsigned j = 0; j < 3; j++) cont_chr_next[j] = (uint8_t)who[j];
+		w8(0x1f15, paid[0]); w8(0x1f16, paid[1]);       /* (a paid drop-in under way: in, as a continue) */
 #if ARCADE_3P
-		if (p3_game()) { w8(P3_IN, drop_chr[2] != 0); if (drop_chr[2]) w8(P3_CHAR, drop_chr[2]); }
-		/* a human who answered on a COM's seat holds it now; the COMs go on with P1 (the ruling: they continue by
-		 * themselves; a COM P2 needs P1 in, AUTO 2P's mode 2) */
-		for (unsigned k = 1; k < 3; k++)
-			if (drop_chr[k] && cpu_seat(k)) { w8(CPU_HUMAN, r8(CPU_HUMAN) | 1u << k); if (k == 2) w8(P3_CPU, 0); }
-		if (cpu_seat(1) && drop_chr[0]) w8(0x1f16, sel_join[1] & 0x3f);
+		if (p3_game()) { w8(P3_IN, paid[2] != 0); if (paid[2]) w8(P3_CHAR, paid[2]); }
+#endif
+		for (unsigned j = 0; j < 3; j++) drop_chr[j] = 0;
+		if (!(paid[0] | paid[1] | paid[2]) || !continue_apply())
+			w8(0x1f10, 0x04);                           /* (nobody in: the mode "absent, absent") */
+		w8(0x0406, next);
+		unsigned f = flow_next();
+		SCREEN_ID = SCR_GAME;
+		return (int)f == FLOW_CONTINUE ? FLOW_NEXT_AREA : (int)f;
+	}
+	unsigned k = who[0] ? 0 : who[1] ? 1 : 2, any_paid = paid[0] | paid[1] | paid[2];
+	int got = n && !any_paid && dip.allow_continue ? cont_screen(k, who[k], 0) : 0;
+	if (!n || (!any_paid && !dip.allow_continue)) snes_over();
+	for (unsigned j = 0; j < 3; j++) drop_chr[j] = 0;
+	if (got || any_paid || ct_join[0] | ct_join[1] | ct_join[2]) {
+		unsigned c[3] = { paid[0], paid[1], paid[2] };
+		if (got) c[k] = (unsigned)got;
+		for (unsigned j = 0; j < 3; j++) if (ct_join[j]) c[j] = sel_join[j] & 0x3f ? sel_join[j] & 0x3f : sel_order[sel_start[j]];
+		w8(0x1f15, c[0]); w8(0x1f16, c[1]);
+#if ARCADE_3P
+		if (p3_game()) { w8(P3_IN, c[2] != 0); if (c[2]) w8(P3_CHAR, c[2]); }
+		/* a human who answered on a COM's seat holds it now; the COMs go on with the human (the ruling: they
+		 * continue by themselves; a COM P2 needs P1 in, AUTO 2P's mode 2) */
+		for (unsigned j = 1; j < 3; j++)
+			if (c[j] && cpu_seat(j)) { w8(CPU_HUMAN, r8(CPU_HUMAN) | 1u << j); if (j == 2) w8(P3_CPU, 0); }
+		if (cpu_seat(1) && c[0]) w8(0x1f16, sel_join[1] & 0x3f);
 		if (cpu_seat(2) && p3_game()) { w8(P3_IN, 1); w8(P3_CHAR, sel_join[2] & 0x3f); w8(P3_CPU, 1); }
 #endif
-		for (unsigned k = 0; k < 3; k++) {
-			if (drop_chr[k] && drop_cont[k] && r8(CONTINUES) < 255) w8(CONTINUES, r8(CONTINUES) + 1);
-			drop_chr[k] = 0;
-		}
-		on = continue_apply();
+		if (got && r8(CONTINUES) < 255) w8(CONTINUES, r8(CONTINUES) + 1);
+		for (unsigned j = 0; j < 3; j++) ct_join[j] = 0;
+		if (continue_apply()) {
 #if ARCADE_3P
-		if (on && cpu_seat(1) && drop_p1) w8(0x1f10, 2);     /* (P1 and P2's COM: AUTO 2P's mode again) */
+			if (cpu_seat(1) && c[0]) w8(0x1f10, 2);     /* (P1 and P2's COM: AUTO 2P's mode again) */
 #endif
+			if (!got) {                                 /* (a join, not a continue: no + 1 in its score) */
+				for (unsigned j = 0; j < 2; j++) if (c[j] && !cpu_seat(j)) w8(j ? 0x1f54 : 0x1f50, r8(j ? 0x1f54 : 0x1f50) - 1);
+			}
+			SCREEN_ID = SCR_GAME;
+			text_clear();
+			screen_after();
+			w8(0x0406, next);
+			unsigned f = flow_next();                   /* (the next area: the area's end left $0406 so) */
+			return (int)f == FLOW_CONTINUE ? FLOW_NEXT_AREA : (int)f;
+		}
 	}
-	if (!on) over_screen();
-	SCREEN_ID = SCR_GAME;
-	text_clear();
-	screen_after();
-	return on;
+	return FLOW_CONTINUE;                               /* (GAME OVER shown: the entry and the table next) */
+}
+static void cont_reset(void)
+{
+	for (unsigned k = 0; k < 3; k++) { cont_m[k] = 0; cont_scr[k] = 0; cont_chr_next[k] = 0; ct_join[k] = 0; cont_keep[k] = 0; }
+	cont_hud_next = 0;
+}
+/* after a new area's start (main.c): the humans who were out as the last area ended, counting in their HUD boxes */
+void arcade_area_started(void)
+{
+	for (unsigned k = 0; k < 3; k++) {
+		if (!(cont_hud_next >> k & 1)) continue;
+		unsigned o = slot_of[k];
+		if (k == 2 && !p3_game()) continue;
+		if (slot_live(k)) continue;
+		w8(o + 0x01, cont_chr_next[k]);
+		if (k < 2) { w16(o + 0x18, r16(k ? 0x1f54 : 0x1f50)); w16(o + 0x1a, r16(k ? 0x1f56 : 0x1f52)); }   /* (their
+		                                                     * scores as the last area's end kept them) */
+#if ARCADE_3P
+		else { w16(o + 0x18, r16(P3_SCORE)); w16(o + 0x1a, r16(P3_SCORE + 2)); }
+#endif
+		w8(o + 0x92, 1);
+		cont_m[k] = 0;
+		cont_scr[k] = 0;
+	}
+	cont_hud_next = 0;
 }
 
 /* ---------------------------------------------------------------- after a game: the initials entry */

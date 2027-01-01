@@ -43,6 +43,12 @@
 #define CPU_TAKE    0x154e   /* (arcade.c) bit k: a human's take-over of slot k under way */
 #define CPU_POS     0x1550   /* (arcade.c) 8 bytes: P2's and P3's place (x, y words) when the take-over's select began,
                               * then 2 bytes ($1558): the area ($1F03) it began in */
+#define P2_JOIN     0x155a   /* (arcade) 5 bytes: P2's own copy of the join task's $0455-$0459 while JOIN_APART */
+#define JOIN_APART  0x155f   /* (arcade) nonzero: P1's and P2's join tasks keep apart counters (both may count or pick
+                              * at once: two humans out together, no continue screen); 0 on the SNES */
+#define DUP_OK      0x1560   /* (arcade) nonzero: the HUD's select may show a character another player has (duplicates,
+                              * each later copy in its own colours: game/cps2/main.c); 0 on the SNES (its select passes
+                              * over the partner's) */
 #define P3_HUDT     0x1542   /* the HUD writer's turn: the SNES's pass, then P3's (hud.c) */
 
 static inline int p3_game(void) { return ARCADE_3P && r8(P3_GAME); }

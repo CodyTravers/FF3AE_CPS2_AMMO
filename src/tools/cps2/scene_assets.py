@@ -16,6 +16,7 @@ import hirom  # noqa: E402
 import ff3_unpack  # noqa: E402
 import ff3_scenes as S  # noqa: E402
 import bg_census as B  # noqa: E402
+import player_cloth  # noqa: E402
 
 
 def c16(rom, a):
@@ -268,6 +269,11 @@ CRAWL_SPAN = 0x100                                   # the bytes of each of scen
                                                      # line, ten lines: 240)
 LOGO = 0xEBECC1                                      # step $40's picture (CAPCOM), unpacked to $7F:0000 ($EC:19AB)
 FONT2 = 0xEDBA31                                     # the congratulations' and PRESENTED BY's BG3 font
+CONT_SET = 0xECB800                                  # the continue's sprite set ($EC:99C6: unpacked to $7E:2000,
+                                                     # set 0's place): its lying characters, PLAYER SELECT's portraits
+CONT_KEY = 0x7C0000                                  # its 8x8s keyed $7C:xxxx (the same offsets in a bank no block
+                                                     # uses: set 0's are at $7E:xxxx; scene.c maps the DMA sources)
+CONT_PIC = 0xEF5107                                  # the continue's press (BG1, $EC:19AB)
 
 
 class SetMem:
@@ -308,6 +314,70 @@ class SetMem:
         s = self.word(b + y) + (b & 0xFFFF)
         bank = (self.byte(b + y + 2) + (b >> 16) + (s >> 16)) & 0xFF
         return bank << 16 | (s & 0xFFFF)
+
+
+class ContMem(SetMem):
+    """the continue's sprite set as set 0 ($EC:B800 at $7E:2000; its CPU-read bytes marked); its 8x8s read back by
+    their keys CONT_KEY + the same offset"""
+    def __init__(self, rom):
+        self.rom = rom
+        self.a, _ = ff3_unpack.unpack(rom, hirom.off(CONT_SET))
+        self.b = b""
+        self.read = set()
+        self.font = b""
+
+    def byte(self, addr, mark=True):
+        if CONT_KEY + 0x2000 <= addr < CONT_KEY + 0x10000:
+            o = addr - CONT_KEY - 0x2000
+            return self.a[o] if o < len(self.a) else 0
+        if 0x7E2000 <= addr < 0x7F0000:
+            if mark:
+                self.read.add(addr)
+            o = addr - 0x7E2000
+            return self.a[o] if o < len(self.a) else 0
+        return self.rom[hirom.off(addr)]
+
+
+def cont_frames(rom):
+    """the continue's frames and palettes (game/shell/shell_cont.c): the lying characters ($EC:9D75 words: palette
+    << 8 | frame, $9D7F the second part, $9D84 the crush's), their breathing ($EC:A405's lists) and getting up
+    ($EC:A925's), PLAYER SELECT's portraits ($EC:A433 palettes, $A438 frames); characters 1-4"""
+    c8 = lambda a: rom[hirom.off(a)]
+    frames, pals = set(), set()
+    for k in range(1, 5):
+        frames |= {c8(0xEC9D75 + 2 * k), c8(0xEC9D7F + k), c8(0xEC9D84 + 2 * k), c8(0xECA438 + k)}
+        pals |= {c8(0xEC9D76 + 2 * k), c8(0xECA433 + k)}
+        for t in (0xECA405, 0xECA925):
+            p = 0xEC0000 | c16(rom, t + 2 * k)
+            while c8(p) != 0xFF:
+                frames.add(c8(p))
+                p += 2
+    return sorted(frames), sorted(pals)
+
+
+def cont_screen(rom):
+    """the continue's screen ($EC:99C6, keyed scene 0 at $25, the step its screen-on comes in): BG1 the press, picture
+    $EF:5107 placed by $EC:19AB on the 64 x 32 map $5000 at (0, 12) (tiles from VRAM $0010, palettes at CGRAM $10);
+    BG2 the wall, the cart's tiles $EB:D000 at VRAM $2000 and map $EB:D410 at $5C00 (32 x 28); CGRAM 0-31 $EB:EC81,
+    $40-$4F $EB:DB10 (Mesen2's VRAM / CGRAM after the step: equal word for word)"""
+    scr = Screen()
+    for i in range(32):
+        scr.cg[i] = c16(rom, 0xEBEC81 + 2 * i)
+    for i in range(16):
+        scr.cg[0x40 + i] = c16(rom, 0xEBDB10 + 2 * i)
+    for i in range(0x200):
+        scr.vram[0x2000 + i] = c16(rom, 0xEBD000 + 2 * i)
+    for i in range(0x380):
+        scr.vram[0x5C00 + i] = c16(rom, 0xEBD410 + 2 * i)
+    scr.m20 = 0x5000
+    d, _ = ff3_unpack.unpack(rom, hirom.off(CONT_PIC))
+    scr.pics[-1] = bytes(d)
+    scr.place(-1, 0, 0, 12)
+    bg1 = scr.layer(0, base=0x5000, size="wide")
+    t8 = B.tiles_8x8(scr.vbytes())                     # (BG2's tiles from VRAM $2000: tile numbers + $200 in t8)
+    ents = np.array([(w & ~0x3FF) | ((w & 0x3FF) + 0x200) for w in scr.vram[0x5C00:0x6000]], dtype=np.uint16)
+    bg2 = B.screen_image(t8, ents)
+    return (0, 0x25, [bg1, bg2], list(scr.cg))
 
 
 def entry_frames(rom, k, f):
@@ -478,6 +548,22 @@ def cps_scenes(rom):
                 screens += [(n, x, layers, cg) for x, layers, cg in screen_ons(rom, n)]
     screens.append(logo_screen(rom))
     screens.append(logo_screen(rom, intro=True))
+    screens.append(cont_screen(rom))
+    # the continue's sprites (its own set at set 0's place): keyed CONT_KEY + the offset; the palettes' and the
+    # frames' bytes the CPU reads marked
+    cmem = ContMem(rom)
+    cmem.byte(SET0), cmem.byte(SET0 + 1), cmem.byte(SET0 + 2)
+    cpal = cmem.ptr(0, 0)
+    cfr, cpals = cont_frames(rom)
+    for p in cpals:
+        for i in range(32):
+            cmem.byte(cpal + p * 32 + i)
+    for fr in cfr:
+        pieces, recs = frame_pieces(cmem, fr, 0)
+        keyed = [(nt, src - SET0 + CONT_KEY + 0x2000, v) for nt, src, v in pieces]
+        for nt, src, v in keyed:
+            srcs.update(src + 32 * i for i in range(nt))
+        combos(keyed, recs)
     # the intro's crawl ($EC:5B4C): each letter of its text (the script's scene 0 strings) two 8x8s of the font made
     # 4 bpp at $7F:4000 ($EC:5ACD), the top one in VRAM a tile row over the bottom one: keyed CRAWL_KEY + the top's
     # offset there, one sprite tile holding both (crawl_tile; scene.c maps the crawl's DMA sources, the bottom's to
@@ -492,10 +578,11 @@ def cps_scenes(rom):
     for src in (0xEF2330, S.CONGRATS):
         script, _ = ff3_unpack.unpack(rom, hirom.off(src))
         blocks.append((src, len(script), [(0, bytes(script))]))
-    for src, dst, data in ((0xED0000, 0x7E2000, mem.a), (0xED7294, 0x7F0000, mem.b)):
-        marked = [a - dst for a in mem.read if dst <= a < dst + len(data)]
+    for src, dst, data, m in ((0xED0000, 0x7E2000, mem.a, mem), (0xED7294, 0x7F0000, mem.b, mem),
+                              (CONT_SET, 0x7E2000, cmem.a, cmem)):
+        marked = [a - dst for a in m.read if dst <= a < dst + len(data)]
         blocks.append((src, len(data), [(o, bytes(data[o:o + ln])) for o, ln in ranges_of(marked)]))
-    for src in [picture_src(rom, n) for n in sorted(pics)] + [LOGO]:
+    for src in [picture_src(rom, n) for n in sorted(pics)] + [LOGO, CONT_PIC]:
         d, _ = ff3_unpack.unpack(rom, hirom.off(src))
         to = d[9] | d[10] << 8
         if to < max(d[5] | d[6] << 8, d[7] | d[8] << 8):
@@ -520,6 +607,7 @@ def cps_scenes(rom):
     # steps 1-8), PRESENTED BY's palettes ($EB:EC81, $40 bytes)
     eb = [(0xF318, 0x80)] + [(c16(rom, 0xEC7B2D + 2 * k), 0x20) for k in range(10)]
     eb += [(c16(rom, 0xEC7BB4 + 2 * k), 0x20) for k in range(1, 9)] + [(0xEC81, 0x40)]
+    eb += [(0xDB10, 0x20)]                             # (the continue's wall: CGRAM $40-$4F)
     marked = set(a for o, ln in eb for a in range(o, o + ln))
     blocks.append((0xEB0000, 0xFFFF, [(o, bytes(rom[hirom.off(0xEB0000 | o):hirom.off(0xEB0000 | o) + ln]))
                                       for o, ln in ranges_of(marked)]))
@@ -527,7 +615,9 @@ def cps_scenes(rom):
     # first page is not in the program's)
     blocks.append((0xEE0000, 0xFFFF, [(0xF79F, bytes(rom[hirom.off(0xEEF79F):hirom.off(0xEEF79F) + 0x100]))]))
     objs = sorted(srcs)
-    obj_tiles = [crawl_tile(mem, a) if CRAWL_KEY <= a < CRAWL_KEY + 0x8000 else obj_tile(mem, a) for a in objs]
+    def mem_of(a):                                     # (the continue's keys read from its set)
+        return cmem if CONT_KEY <= a < CONT_KEY + 0x10000 else mem
+    obj_tiles = [crawl_tile(mem, a) if CRAWL_KEY <= a < CRAWL_KEY + 0x8000 else obj_tile(mem_of(a), a) for a in objs]
     # the OAM entries whole: a 16x16 entry's four 8x8s as one 16x16 sprite tile, a 32x32's sixteen as a 2 x 2 block
     # of them (scene.c draws one sprite an entry when its tiles are one of these; keys by the 8x8s' indices in objs)
     ix = {a: i for i, a in enumerate(objs)}
@@ -538,7 +628,7 @@ def cps_scenes(rom):
         rows = [[15] * (8 * w) for _ in range(8 * w)]  # 16x16 sprite tiles, row by row (2 x 1 / 3 x 2)
         for dy in range(w):
             for dx in range(w):
-                o = obj_8x8(mem, objs[q[dy * w + dx]])
+                o = obj_8x8(mem_of(objs[q[dy * w + dx]]), objs[q[dy * w + dx]])
                 for y in range(8):
                     rows[8 * dy + y][8 * dx:8 * dx + 8] = o[y]
         rows = wide_rows(rows)
@@ -558,7 +648,10 @@ def cps_scenes(rom):
         bb = font2[t * 16:t * 16 + 16]
         font2_tiles.append([[((bb[2 * y] >> (7 - x) & 1) | (bb[2 * y + 1] >> (7 - x) & 1) << 1) or 15
                              for x in range(8)] for y in range(8)])
-    return {"blocks": blocks, "objs": objs, "cut": sorted(ix[a] for a in cut), "obj_tiles": obj_tiles,
+    # the continue's clothes for a second and a third copy's colours (player_cloth.py): by the 8x8's index in objs
+    ctiles, cpals2 = player_cloth.cont_cloth(rom, ContMem(rom))
+    cloth = {ix[a - SET0 + CONT_KEY + 0x2000]: in_tile(wide_rows(t)) for a, t in ctiles.items()}
+    return {"cloth": cloth, "cloth_pals": cpals2, "blocks": blocks, "objs": objs, "cut": sorted(ix[a] for a in cut), "obj_tiles": obj_tiles,
             "screens": screens, "font": font_tiles,
             "font2": font2_tiles, "e16": e16, "e16_tiles": e16_tiles, "e32": e32, "e32_tiles": e32_tiles}
 

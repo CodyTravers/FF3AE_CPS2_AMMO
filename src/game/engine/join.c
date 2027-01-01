@@ -1,6 +1,6 @@
 /* An absent player's slot ($C0:6993, the character task of a player slot that is not playing): PRESS START
  * blinking in the HUD, and on Start (with a credit left in $1F58) the character select (Left / Right, skipping
- * the partner's character, a 10-step countdown that confirms by itself), then the player is set up from the
+ * the partner's character (the arcade's DUP_OK: none skipped), a 10-step countdown that confirms by itself), then the player is set up from the
  * options and goes on as a character task ($C0:4E7E). +92 is the mode: 0 PRESS START, 1 the continue countdown
  * (a player out of lives while the partner plays: op $25), 2 the select, 3 waiting while the partner is scripted or a stage event runs, 4 no credit.
  * Texts go to the BG3 queue at $1300 ($1E4A / $1E53), as the SNES has them (tables at $C0:6E96). */
@@ -76,9 +76,11 @@ static int text(unsigned x)
 	return 0;
 }
 
-/* the character c is the partner's (+9B; the SNES's test) or, with three players (arcade), a present player's */
+/* the character c is the partner's (+9B; the SNES's test) or, with three players (arcade), a present player's; never
+ * with DUP_OK (arcade: duplicates allowed) */
 static int taken(unsigned o, unsigned c)
 {
+	if (r8(DUP_OK)) return 0;
 	if ((r8(o16(o, 0x9b) + 1) & 0x3f) == c) return 1;
 #if ARCADE_3P
 	if (p3_game()) {
@@ -94,11 +96,14 @@ static uint32_t join_slice(uint32_t resume);
 uint32_t join_task(uint32_t resume)
 {
 #if ARCADE_3P
-	if (task_obj() == P3) {                           /* (arcade) P3's select / countdown state apart */
+	unsigned to = task_obj();
+	if (to == P3 || (to == 0x0600 && r8(JOIN_APART))) {   /* (arcade) P3's select / countdown state apart; P2's
+		                                                   * too while JOIN_APART (two humans out at once) */
+		unsigned c = to == P3 ? P3_JOIN : P2_JOIN;
 		uint8_t keep[5];
-		for (int i = 0; i < 5; i++) { keep[i] = (uint8_t)r8(0x0455 + i); w8(0x0455 + i, r8(P3_JOIN + i)); }
+		for (int i = 0; i < 5; i++) { keep[i] = (uint8_t)r8(0x0455 + i); w8(0x0455 + i, r8(c + i)); }
 		uint32_t y = join_slice(resume);
-		for (int i = 0; i < 5; i++) { w8(P3_JOIN + i, r8(0x0455 + i)); w8(0x0455 + i, keep[i]); }
+		for (int i = 0; i < 5; i++) { w8(c + i, r8(0x0455 + i)); w8(0x0455 + i, keep[i]); }
 		return y;
 	}
 #endif
