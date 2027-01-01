@@ -68,7 +68,8 @@ Where the CPS-2 differs from the Super NES:
 
 - **Screen.** 384 × 224 pixels against the Super NES's 256 × 224; the art was adapted to the wider screen.
 - **Players.** Up to three at once (the Super NES allows two), and computer partners for a one-player game, as the
-  Super NES's AUTO 2P PLAY (the service menu's CPU PARTNERS).
+  Super NES's AUTO 2P PLAY (the service menu's CPU PARTNERS). Any fighter may be picked more than once; the second
+  and third copies wear different colours (red, blue or green).
 - **Sound.** The Super NES plays 8 sampled voices; the CPS-2's QSound plays 16. Every song and effect was converted
   from the cartridge's own samples and sequences.
 
@@ -126,8 +127,8 @@ Nothing else in `in` is read.
 
 ### 2. Get the builder image (once)
 
-Build the image from this repository's `Dockerfile` (the newest source), or load the ready-made image file (version
-1.0). At the same version both give the same tools and the same output.
+Build the image from this repository's `Dockerfile`, or load the ready-made image file. Both give the same tools
+and the same output.
 
 **Build it from the Dockerfile (the main way).** Clone or download this repository, open a terminal in its folder,
 and run:
@@ -140,10 +141,8 @@ docker build -t ff3ae-builder .
 `Dockerfile` pins, and takes a few minutes.
 
 **Or load the image file (a convenience download).** Download `ff3ae-builder.tar.gz` from this repository's Releases
-page, <https://github.com/CodyTravers/FF3AE_CPS2_AMMO/releases>, into the working folder. The version 1.0 file's SHA-256
-is `03298c1c34ee2dfc96240640d4a2d6f0a974beb44a8eee43e6e32fbb432af976`. It builds version 1.0: the source here is newer
-(the Super NES's own continue screen, two or three players on one character in different colours, and fixes), so its
-files differ from this repository's `expected_hashes.txt`; they match the list in the `v1.0` tag. Then:
+page, <https://github.com/CodyTravers/FF3AE_CPS2_AMMO/releases>, into the working folder. The version 1.1 file's SHA-256
+is `ed5dc440f0c595f3cdcabede0741eaa34bbd0ff89f2d28e1ae616e56049b2c70`. Then:
 
 - Windows (PowerShell, in the working folder): `docker load -i ff3ae-builder.tar.gz`
 - Linux, Docker: `docker load -i ff3ae-builder.tar.gz`
